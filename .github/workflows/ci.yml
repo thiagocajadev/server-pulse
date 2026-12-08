@@ -1,0 +1,105 @@
+# Tests every branch of the agent, opens its pull request and publishes the arm64 image from main.
+# It holds no secret and no server address: the server fetches the image, the CI never reaches the server.
+name: ci
+
+# why: only pushes to this repository start it, so a pull request from a fork runs nothing here
+on:
+  push:
+    branches: [main, "hermes/**"]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust
+        run: rustup toolchain install
+      - name: Format, lint and tests
+        if: hashFiles('Cargo.toml') != ''
+        run: bash scripts/check.sh
+
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Known vulnerabilities
+        if: hashFiles('Cargo.toml') != ''
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check advisories
+
+  image:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the arm64 image
+        if: hashFiles('Cargo.toml') != ''
+        run: docker build --tag server-pulse:check .
+
+  # why: this job can write pull requests, so it never checks out or runs code from the branch
+  pull-request:
+    if: github.ref != 'refs/heads/main' && !github.event.deleted
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BRANCH: ${{ github.ref_name }}
+      COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+    steps:
+      - name: Open the pull request once
+        run: |
+          open_count=$(gh pr list --head "$BRANCH" --state open --json number --jq length)
+          if [ "$open_count" != 0 ]; then
+            exit 0
+          fi
+          gh pr create --head "$BRANCH" --base main \
+            --title "$(printf '%s\n' "$COMMIT_MESSAGE" | head -n 1)" \
+            --body 'Escrito por Hermes Bot, um agente de IA. Só entra na main com a aprovação do Thiago.'
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [test, dependencies]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and publish the arm64 image
+        if: hashFiles('Cargo.toml') != ''
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          docker build --tag "$IMAGE:$GITHUB_SHA" .
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
