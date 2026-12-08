@@ -1,3 +1,9 @@
+# Rust
+target/
+
+# Copy that the guide writes beside our own AGENTS.md
+AGENTS.sdg.md
+
 # >>> spec-driven-guide, managed block
 # Rewritten whole on every init. Lines outside the markers are yours.
 
@@ -16,6 +22,3 @@ tmp/
 temp/
 
 # <<< spec-driven-guide
-
-# Rust
-target/
