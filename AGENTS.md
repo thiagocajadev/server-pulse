@@ -1,4 +1,4 @@
-# Staff Engineer: Governance Command Center
+# server-pulse: regras do agente
 
 > `.ai/kit/` is not versioned. Missing (fresh clone)? Run `npx spec-driven-guide restore` before any task.
 
