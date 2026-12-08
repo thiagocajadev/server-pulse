@@ -7,16 +7,18 @@
 
 ### Backend
 
-- _(none, run `land:` to populate)_
+- `Rust@1.100.1`: runtime (rust-toolchain.toml channel)
+- `Axum@0.8.9`: HTTP server framework
 
 ### Frontend
 
-- _(none, run `land:` to populate)_
+- `Rust@1.100.1`: runtime (rust-toolchain.toml channel)
+- `Leptos@0.8.23`: full-stack isomorphic web framework (wasm32-unknown-unknown)
 
 ### Data
 
-- _(none, run `land:` to populate)_
+- _(none)_ — SQLite entra só quando houver histórico
 
 ### Scripts
 
-- _(none, run `land:` to populate)_
+- _(none)_

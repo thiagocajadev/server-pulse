@@ -1,8 +1,8 @@
-# server-pulse: [what this project does in one sentence]
+# server-pulse: Painel web público que mostra a saúde de um servidor ao vivo, em Rust no servidor e na tela
 
 stack: declared in .ai/backlog/stack.md (run `land:` to populate)
-pattern: [architecture pattern]
-entry: [main entry point file]
+pattern: Vertical Slice
+entry: a definir na SPEC da primeira entrega
 
 ## Commands
 
@@ -10,14 +10,24 @@ entry: [main entry point file]
 
 test: bash scripts/check.sh
 lint: cargo fmt --all
-build: [command that produces the artifact, or `none`]
+build: a definir na SPEC da primeira entrega
 release: manual
 bump: none
 eol: lf
 
+## Vision
+
+**Product:** Painel web público com o uso de um servidor em porcentagem, ao vivo
+**User:** Visitantes do site do Thiago e o próprio Thiago
+**Problem:** Mostrar se o servidor está folgado ou sobrecarregado, sem expor nada dele
+**MVP Scope:** cpu_percent e memory_percent, ao vivo
+**Out of scope:** Login, banco de dados, histórico e publicação
+
 ## Decisions
 
 - Regras de segurança e de aprovação: `AGENTS.md`, Project Rules.
+- Stack: Rust 1.100.1 (rust-toolchain.toml), Axum 0.8.9 no servidor e Leptos 0.8.23 na tela.
+- Release: manual, com um único mantenedor.
 
 ## Tooling (optional)
 
