@@ -33,7 +33,7 @@ async fn health_handler(State(state): State<ApiState>) -> Response {
             .into_response(),
         ServerState::Ready(health) => (
             StatusCode::OK,
-            [(header::CACHE_CONTROL, "no-store")],
+            [(header::CACHE_CONTROL, "public, max-age=0, s-maxage=5")],
             Json(*health),
         )
             .into_response(),
@@ -141,19 +141,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cache_control_no_store_in_all_states() {
+    async fn test_cache_control_by_state() {
         let health = HealthResponse {
             cpu_percent: 12.5,
             memory_percent: 45.2,
         };
 
-        let states = [
-            ServerState::Ready(health),
-            ServerState::Waiting,
-            ServerState::Failed,
-        ];
+        // Ready: shared caches such as Cloudflare may keep it for 5 s; browsers revalidate every time
+        let app = make_router(ServerState::Ready(health));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
 
-        for state in states {
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .unwrap(),
+            "public, max-age=0, s-maxage=5"
+        );
+
+        // Waiting and Failed: no-store (errors should not be cached)
+        for state in [ServerState::Waiting, ServerState::Failed] {
             let app = make_router(state);
 
             let response = app

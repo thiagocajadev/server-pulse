@@ -32,7 +32,7 @@ async fn fetch_outcome() -> ApiOutcome {
     outcome_from_response(status, body)
 }
 
-/// Start polling the API every 2 seconds and update the panel state.
+/// Start polling the API every 5 seconds and update the panel state.
 /// Also updates `now_seconds` every 1 second for the elapsed display.
 pub fn start_polling(state: RwSignal<PanelState>, now_seconds: RwSignal<i64>) {
     // Number of the last request sent and of the last response applied.
@@ -61,9 +61,9 @@ pub fn start_polling(state: RwSignal<PanelState>, now_seconds: RwSignal<i64>) {
         });
     };
 
-    // First call right away, then every 2 seconds.
+    // First call right away, then every 5 seconds.
     poll_once();
-    set_interval(poll_once, Duration::from_secs(2));
+    set_interval(poll_once, Duration::from_secs(5));
 
     // Keep "atualizado há X s" ticking once per second.
     let tick = move || {

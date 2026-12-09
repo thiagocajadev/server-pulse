@@ -19,7 +19,7 @@ Server Pulse is a small web dashboard for people running a Linux server. It read
 ```mermaid
 flowchart LR
     proc["/proc on the Linux server"]
-    loop["Read every 2 seconds"]
+    loop["Read every 5 seconds"]
     state["Keep the last reading in memory"]
     api["GET /api/health"]
     page["Page in the browser"]
@@ -84,6 +84,8 @@ One route: `GET /api/health`.
 | 503 | No reading has been collected yet. | Plain text message. |
 | 500 | The server failed to read system metrics. | Plain text message. |
 
+A 200 response may be kept for 5 seconds by shared caches, such as a CDN. Browsers ask again every time. Error responses are never cached.
+
 Example of a 200 response:
 
 ```json
@@ -120,7 +122,7 @@ What each file in `src/` does:
 | `types.rs` | Defines the shared state and the API response. |
 | `app.rs` | Renders the page and its four states. |
 | `panel.rs` | Decides the state of the page and formats the numbers. |
-| `poll.rs` | Fetches the API every 2 seconds in the browser. |
+| `poll.rs` | Fetches the API every 5 seconds in the browser. |
 | `lib.rs` | Wires the modules for server and browser builds. |
 
 ## Status
