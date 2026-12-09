@@ -1,0 +1,57 @@
+[package]
+name = "server-pulse"
+version = "0.1.0"
+edition = "2024"
+description = "Painel público com uso de CPU e memória ao vivo via /proc"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+ssr = [
+    "dep:axum",
+    "dep:tokio",
+    "dep:leptos_axum",
+    "leptos/ssr",
+]
+hydrate = [
+    "dep:wasm-bindgen",
+    "dep:js-sys",
+    "dep:gloo-net",
+    "dep:console_error_panic_hook",
+    "leptos/hydrate",
+]
+
+[dependencies]
+# Servidor (feature ssr)
+axum = { version = "0.8.9", optional = true, features = ["macros"] }
+tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "sync", "time", "fs", "macros", "net"] }
+leptos_axum = { version = "0.8.10", optional = true }
+leptos = { version = "0.8.23" }
+serde = { version = "1.0.230", features = ["derive"] }
+
+# Tela e navegador (feature hydrate)
+wasm-bindgen = { version = "0.2.130", optional = true }
+js-sys = { version = "0.3.107", optional = true }
+gloo-net = { version = "0.8.0", optional = true }
+console_error_panic_hook = { version = "0.1.7", optional = true }
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tower = { version = "0.5.3", features = ["util"] }
+tokio = { version = "1.54.1", features = ["test-util", "macros", "rt-multi-thread"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[package.metadata.leptos]
+output-name = "server-pulse"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+style-file = "style/main.css"
+site-addr = "127.0.0.1:3000"
+bin-features = ["ssr"]
+lib-features = ["hydrate"]
+
