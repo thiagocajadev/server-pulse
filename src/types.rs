@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Snapshot instantâneo de saúde do servidor — resposta JSON da API
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub cpu_percent: f32,
     pub memory_percent: f32,
