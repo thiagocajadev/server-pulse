@@ -3,7 +3,7 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 use tokio::time::interval;
 
-use crate::types::{HealthResponse, ServerState};
+use crate::types::{HealthResponse, LoadPercent, ServerState};
 use rustix::fs;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -202,10 +202,54 @@ fn read_disk_percent() -> Option<f32> {
     compute_disk_percent(stat.f_blocks, stat.f_bfree, stat.f_bavail)
 }
 
+/// Parse /proc/loadavg for the 1, 5, 15 minute load averages.
+/// Returns LoadPercent with each value as percentage of cores (0.0 to 100.0).
+/// Formula: 100 * load / cores, clamped to 100.0 max.
+/// Uses cores.max(1) to avoid division by zero.
+fn parse_load(loadavg_text: &str, cores: usize) -> Result<LoadPercent, ParseError> {
+    let parts: Vec<&str> = loadavg_text.split_whitespace().collect();
+    if parts.len() < 3 {
+        return Err(ParseError::InvalidFormat);
+    }
+
+    let cores = cores.max(1) as f32;
+
+    let m1: f32 = parts[0].parse().map_err(|_| ParseError::InvalidFormat)?;
+    let m5: f32 = parts[1].parse().map_err(|_| ParseError::InvalidFormat)?;
+    let m15: f32 = parts[2].parse().map_err(|_| ParseError::InvalidFormat)?;
+
+    let to_percent = |load: f32| (100.0 * load / cores).clamp(0.0, 100.0);
+
+    Ok(LoadPercent {
+        m1: to_percent(m1),
+        m5: to_percent(m5),
+        m15: to_percent(m15),
+    })
+}
+
+/// Parse /proc/uptime for the uptime in seconds.
+/// Returns whole days (seconds / 86400) floored to u32.
+fn parse_uptime_days(uptime_text: &str) -> Result<u32, ParseError> {
+    let parts: Vec<&str> = uptime_text.split_whitespace().collect();
+    if parts.is_empty() {
+        return Err(ParseError::InvalidFormat);
+    }
+
+    let seconds: f64 = parts[0].parse().map_err(|_| ParseError::InvalidFormat)?;
+    if seconds < 0.0 {
+        return Err(ParseError::InvalidFormat);
+    }
+
+    let days = (seconds / 86400.0).floor() as u32;
+    Ok(days)
+}
+
 /// Everything read from the system in one tick.
 struct ProcTexts<'a> {
     stat: &'a str,
     meminfo: &'a str,
+    loadavg: &'a str,
+    uptime: &'a str,
     disk_percent: Option<f32>,
 }
 
@@ -232,6 +276,18 @@ fn compute_next_state(
     let disk_percent = match texts.disk_percent {
         Some(p) => p,
         None => return (ServerState::Failed, last_cpu),
+    };
+
+    // Parse load average
+    let load_percent = match parse_load(texts.loadavg, cpu_reading.cores.len()) {
+        Ok(l) => l,
+        Err(_) => return (ServerState::Failed, last_cpu),
+    };
+
+    // Parse uptime days
+    let uptime_days = match parse_uptime_days(texts.uptime) {
+        Ok(d) => d,
+        Err(_) => return (ServerState::Failed, last_cpu),
     };
 
     // Compute CPU percent from delta
@@ -267,6 +323,8 @@ fn compute_next_state(
         cpu_cores_percent,
         cpu_steal_percent,
         disk_percent,
+        load_percent,
+        uptime_days,
     };
     (ServerState::Ready(health), Some(cpu_reading))
 }
@@ -301,18 +359,19 @@ impl ProcReader {
     }
 
     async fn read_once(&self) {
-        // Read both files
+        // Read all four files
         let stat_result = tokio::fs::read_to_string("/proc/stat").await;
         let meminfo_result = tokio::fs::read_to_string("/proc/meminfo").await;
+        let loadavg_result = tokio::fs::read_to_string("/proc/loadavg").await;
+        let uptime_result = tokio::fs::read_to_string("/proc/uptime").await;
 
-        let (stat_text, meminfo_text) = match (stat_result, meminfo_result) {
-            (Ok(s), Ok(m)) => (s, m),
-            _ => {
-                eprintln!("Falha ao ler métricas do sistema");
-                let mut state = self.state.write().await;
-                *state = ServerState::Failed;
-                return;
-            }
+        let (Ok(stat_text), Ok(meminfo_text), Ok(loadavg_text), Ok(uptime_text)) =
+            (stat_result, meminfo_result, loadavg_result, uptime_result)
+        else {
+            eprintln!("Falha ao ler métricas do sistema");
+            let mut state = self.state.write().await;
+            *state = ServerState::Failed;
+            return;
         };
 
         // Read disk percent
@@ -326,6 +385,8 @@ impl ProcReader {
         let texts = ProcTexts {
             stat: &stat_text,
             meminfo: &meminfo_text,
+            loadavg: &loadavg_text,
+            uptime: &uptime_text,
             disk_percent,
         };
         let (new_state, new_last_cpu) = compute_next_state(current_state, last_cpu, &texts);
@@ -365,6 +426,10 @@ mod tests {
     const MEMINFO_FALLBACK: &str =
         "MemTotal: 1000000 kB\nMemFree: 200000 kB\nBuffers: 50000 kB\nCached: 100000 kB\n";
     const MEMINFO_INVALID: &str = "not valid\n";
+
+    // Invented /proc/loadavg and /proc/uptime for testing
+    const LOADAVG_NORMAL: &str = "0.50 1.00 3.00 2/345 12345\n";
+    const UPTIME_NORMAL: &str = "169013.15 315326.58\n";
 
     #[test]
     fn test_parse_cpu_basic() {
@@ -492,6 +557,8 @@ mod tests {
         ProcTexts {
             stat,
             meminfo,
+            loadavg: LOADAVG_NORMAL,
+            uptime: UPTIME_NORMAL,
             disk_percent: Some(46.0),
         }
     }
@@ -585,6 +652,8 @@ mod tests {
                 assert!((health.cpu_steal_percent - 16.67).abs() < 0.01);
                 assert!((health.memory_cache_percent - 15.0).abs() < 0.01);
                 assert!((health.disk_percent - 46.0).abs() < 0.01);
+                assert!((health.load_percent.m1 - 25.0).abs() < 0.01);
+                assert_eq!(health.uptime_days, 1);
             }
             _ => panic!("expected Ready"),
         }
@@ -630,5 +699,38 @@ mod tests {
         assert!(pct.is_some());
         let val = pct.unwrap();
         assert!((0.0..=100.0).contains(&val));
+    }
+
+    // --- Load and uptime tests ---
+
+    #[test]
+    fn test_parse_load() {
+        let result = parse_load(LOADAVG_NORMAL, 2).expect("parse load");
+        // 0.50 load on 2 cores = 25%
+        assert!((result.m1 - 25.0).abs() < 0.01);
+        // 1.00 load on 2 cores = 50%
+        assert!((result.m5 - 50.0).abs() < 0.01);
+        // 3.00 load on 2 cores = 150% clamped to 100%
+        assert!((result.m15 - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_parse_load_invalid() {
+        let result = parse_load("abc", 2);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_uptime_days() {
+        // 169013.15 seconds = 1.956 days -> floor = 1
+        assert_eq!(parse_uptime_days(UPTIME_NORMAL).expect("parse uptime"), 1);
+        // 86399.99 seconds = 0.999 days -> floor = 0
+        assert_eq!(parse_uptime_days("86399.99 0").expect("parse uptime"), 0);
+    }
+
+    #[test]
+    fn test_parse_uptime_invalid() {
+        let result = parse_uptime_days("abc");
+        assert!(result.is_err());
     }
 }

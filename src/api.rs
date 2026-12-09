@@ -50,7 +50,7 @@ async fn health_handler(State(state): State<ApiState>) -> Response {
 #[allow(clippy::needless_update)] // a resposta ganha campos novos nas próximas microtarefas
 mod tests {
     use super::*;
-    use crate::types::HealthResponse;
+    use crate::types::{HealthResponse, LoadPercent};
     use axum::{
         body::Body,
         http::{Request, StatusCode},
@@ -73,6 +73,12 @@ mod tests {
             cpu_cores_percent: vec![10.0, 15.0],
             cpu_steal_percent: 0.5,
             disk_percent: 46.0,
+            load_percent: LoadPercent {
+                m1: 10.0,
+                m5: 20.0,
+                m15: 30.0,
+            },
+            uptime_days: 3,
         };
         let app = make_router(ServerState::Ready(health));
 
@@ -93,7 +99,7 @@ mod tests {
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
 
-        // Exactly six fields: cpu_percent, memory_percent, memory_cache_percent, cpu_cores_percent, cpu_steal_percent, disk_percent
+        // Exactly eight fields: cpu_percent, memory_percent, memory_cache_percent, cpu_cores_percent, cpu_steal_percent, disk_percent, load_percent, uptime_days
         assert_eq!(json.get("cpu_percent").unwrap().as_f64().unwrap(), 12.5);
         assert_eq!(json.get("memory_percent").unwrap().as_f64().unwrap(), 45.2);
         assert_eq!(
@@ -113,7 +119,17 @@ mod tests {
             0.5
         );
         assert_eq!(json.get("disk_percent").unwrap().as_f64().unwrap(), 46.0);
-        assert_eq!(json.as_object().unwrap().len(), 6);
+        assert_eq!(
+            json.get("load_percent")
+                .unwrap()
+                .get("m5")
+                .unwrap()
+                .as_f64()
+                .unwrap(),
+            20.0
+        );
+        assert_eq!(json.get("uptime_days").unwrap().as_u64().unwrap(), 3);
+        assert_eq!(json.as_object().unwrap().len(), 8);
     }
 
     #[tokio::test]
