@@ -19,6 +19,10 @@
 
 - _(none)_ — SQLite entra só quando houver histórico
 
+### Container
+
+- `Debian 13 (trixie)`: base da imagem arm64, usuário comum
+
 ### Scripts
 
-- _(none)_
+- `cargo-leptos@0.3.11`: compila o servidor e a parte do navegador

@@ -1,19 +1,9 @@
-# server-pulse: Painel web público que mostra a saúde de um servidor ao vivo, em Rust no servidor e na tela
+# server-pulse: painel web público que mostra o uso de CPU e de memória de um servidor Linux, ao vivo
 
-stack: declared in .ai/backlog/stack.md (run `land:` to populate)
+stack: declared in .ai/backlog/stack.md
 pattern: Vertical Slice
-entry: a definir na SPEC da primeira entrega
-
-## Commands
-
-> Phase TEST runs these by name. Without them the agent rediscovers the build on every cycle.
-
-test: bash scripts/check.sh
-lint: cargo fmt --all
-build: a definir na SPEC da primeira entrega
-release: manual
-bump: none
-eol: lf
+entry: src/main.rs
+build: cargo leptos build --release
 
 ## Vision
 
