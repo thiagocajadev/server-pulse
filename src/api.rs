@@ -34,7 +34,7 @@ async fn health_handler(State(state): State<ApiState>) -> Response {
         ServerState::Ready(health) => (
             StatusCode::OK,
             [(header::CACHE_CONTROL, "public, max-age=0, s-maxage=5")],
-            Json(*health),
+            Json(health.clone()),
         )
             .into_response(),
         ServerState::Failed => (
@@ -47,6 +47,7 @@ async fn health_handler(State(state): State<ApiState>) -> Response {
 }
 
 #[cfg(test)]
+#[allow(clippy::needless_update)] // a resposta ganha campos novos nas próximas microtarefas
 mod tests {
     use super::*;
     use crate::types::HealthResponse;
@@ -68,6 +69,7 @@ mod tests {
         let health = HealthResponse {
             cpu_percent: 12.5,
             memory_percent: 45.2,
+            ..Default::default()
         };
         let app = make_router(ServerState::Ready(health));
 
@@ -145,6 +147,7 @@ mod tests {
         let health = HealthResponse {
             cpu_percent: 12.5,
             memory_percent: 45.2,
+            ..Default::default()
         };
 
         // Ready: shared caches such as Cloudflare may keep it for 5 s; browsers revalidate every time
@@ -197,6 +200,7 @@ mod tests {
         let health = HealthResponse {
             cpu_percent: 10.0,
             memory_percent: 20.0,
+            ..Default::default()
         };
         let state = Arc::new(RwLock::new(ServerState::Ready(health)));
         let api_state = ApiState {
@@ -236,6 +240,7 @@ mod tests {
         let health2 = HealthResponse {
             cpu_percent: 15.0,
             memory_percent: 25.0,
+            ..Default::default()
         };
         *state.write().await = ServerState::Ready(health2);
 

@@ -25,7 +25,7 @@ pub struct HealthView {
 }
 
 /// API response outcomes for the UI layer
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ApiOutcome {
     Ok(HealthResponse),
     ServiceUnavailable, // 503
@@ -72,6 +72,7 @@ pub fn elapsed_seconds(fetched_at: i64, now_seconds: i64) -> i64 {
 }
 
 #[cfg(test)]
+#[allow(clippy::needless_update)] // a resposta ganha campos novos nas próximas microtarefas
 mod tests {
     use super::*;
 
@@ -79,6 +80,7 @@ mod tests {
         HealthResponse {
             cpu_percent: cpu,
             memory_percent: mem,
+            ..Default::default()
         }
     }
 
