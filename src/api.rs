@@ -69,9 +69,9 @@ mod tests {
         let health = HealthResponse {
             cpu_percent: 12.5,
             memory_percent: 45.2,
+            memory_cache_percent: 30.0,
             cpu_cores_percent: vec![10.0, 15.0],
             cpu_steal_percent: 0.5,
-            ..Default::default()
         };
         let app = make_router(ServerState::Ready(health));
 
@@ -92,9 +92,13 @@ mod tests {
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
 
-        // Exactly four fields: cpu_percent, memory_percent, cpu_cores_percent, cpu_steal_percent
+        // Exactly five fields: cpu_percent, memory_percent, memory_cache_percent, cpu_cores_percent, cpu_steal_percent
         assert_eq!(json.get("cpu_percent").unwrap().as_f64().unwrap(), 12.5);
         assert_eq!(json.get("memory_percent").unwrap().as_f64().unwrap(), 45.2);
+        assert_eq!(
+            json.get("memory_cache_percent").unwrap().as_f64().unwrap(),
+            30.0
+        );
         assert_eq!(
             json.get("cpu_cores_percent")
                 .unwrap()
@@ -107,7 +111,7 @@ mod tests {
             json.get("cpu_steal_percent").unwrap().as_f64().unwrap(),
             0.5
         );
-        assert_eq!(json.as_object().unwrap().len(), 4);
+        assert_eq!(json.as_object().unwrap().len(), 5);
     }
 
     #[tokio::test]
