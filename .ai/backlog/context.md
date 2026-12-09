@@ -3,7 +3,17 @@
 stack: declared in .ai/backlog/stack.md
 pattern: Vertical Slice
 entry: src/main.rs
+
+## Commands
+
+> Phase TEST runs these by name. Without them the agent rediscovers the build on every cycle.
+
+test: bash scripts/check.sh
+lint: cargo fmt --all
 build: cargo leptos build --release
+release: manual
+bump: none
+eol: lf
 
 ## Vision
 
