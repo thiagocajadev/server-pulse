@@ -9,6 +9,13 @@ use crate::types::{HealthResponse, ServerState};
 struct CpuSnapshot {
     total: u64,
     idle_total: u64,
+    steal: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CpuReading {
+    all: CpuSnapshot,
+    cores: Vec<CpuSnapshot>,
 }
 
 #[derive(Debug)]
@@ -26,14 +33,8 @@ impl std::fmt::Display for ParseError {
     }
 }
 
-/// Parse /proc/stat first line: "cpu user nice system idle iowait irq softirq steal guest guest_nice"
-/// Returns (total, idle_total) where guest/guest_nice are NOT added again (already inside user/nice)
-fn parse_cpu(stat_text: &str) -> Result<CpuSnapshot, ParseError> {
-    let line = stat_text
-        .lines()
-        .find(|l| l.starts_with("cpu "))
-        .ok_or(ParseError::InvalidFormat)?;
-
+/// Parse a single cpu line (aggregate "cpu " or per-core "cpuN") into CpuSnapshot
+fn parse_cpu_line(line: &str) -> Result<CpuSnapshot, ParseError> {
     let parts: Vec<&str> = line.split_whitespace().collect();
     // cpu user nice system idle iowait irq softirq steal guest guest_nice
     if parts.len() < 9 {
@@ -53,7 +54,32 @@ fn parse_cpu(stat_text: &str) -> Result<CpuSnapshot, ParseError> {
     let total = user + nice + system + idle + iowait + irq + softirq + steal;
     let idle_total = idle + iowait;
 
-    Ok(CpuSnapshot { total, idle_total })
+    Ok(CpuSnapshot {
+        total,
+        idle_total,
+        steal,
+    })
+}
+
+/// Parse /proc/stat into aggregate (all) and per-core snapshots
+/// Returns CpuReading with all from the "cpu " line and cores from "cpuN" lines in order
+fn parse_cpu(stat_text: &str) -> Result<CpuReading, ParseError> {
+    let mut all: Option<CpuSnapshot> = None;
+    let mut cores = Vec::new();
+
+    for line in stat_text.lines() {
+        if line.starts_with("cpu ") {
+            all = Some(parse_cpu_line(line)?);
+        } else if line.starts_with("cpu")
+            && line[3..].chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            cores.push(parse_cpu_line(line)?);
+        }
+    }
+
+    let all = all.ok_or(ParseError::InvalidFormat)?;
+
+    Ok(CpuReading { all, cores })
 }
 
 /// Parse /proc/meminfo for MemTotal and MemAvailable (fallback: MemFree + Buffers + Cached)
@@ -112,17 +138,43 @@ fn compute_cpu_percent(prev: CpuSnapshot, curr: CpuSnapshot) -> Option<f32> {
     Some(percent.clamp(0.0, 100.0))
 }
 
-/// Pure function: given current state, last CPU snapshot, and fresh /proc texts,
-/// compute the next state and the next last_cpu snapshot.
+/// Compute steal percent from two aggregate snapshots
+/// Returns None if total_delta == 0
+fn compute_steal_percent(prev: CpuSnapshot, curr: CpuSnapshot) -> Option<f32> {
+    let total_delta = curr.total.saturating_sub(prev.total);
+    let steal_delta = curr.steal.saturating_sub(prev.steal);
+
+    if total_delta == 0 {
+        return None;
+    }
+
+    let percent = 100.0 * (steal_delta as f32 / total_delta as f32);
+    Some(percent.clamp(0.0, 100.0))
+}
+
+/// Compute per-core percent from two consecutive core snapshot slices
+/// Returns empty vec if lengths differ
+fn compute_cores_percent(prev: &[CpuSnapshot], curr: &[CpuSnapshot]) -> Vec<f32> {
+    if prev.len() != curr.len() {
+        return Vec::new();
+    }
+    prev.iter()
+        .zip(curr.iter())
+        .map(|(p, c)| compute_cpu_percent(*p, *c).unwrap_or(0.0))
+        .collect()
+}
+
+/// Pure function: given current state, last CPU reading, and fresh /proc texts,
+/// compute the next state and the next last_cpu reading.
 /// No async, no locks, no side effects.
 fn compute_next_state(
     current_state: ServerState,
-    last_cpu: Option<CpuSnapshot>,
+    last_cpu: Option<CpuReading>,
     stat_text: &str,
     meminfo_text: &str,
-) -> (ServerState, Option<CpuSnapshot>) {
+) -> (ServerState, Option<CpuReading>) {
     // Try to parse both
-    let cpu_snapshot = match parse_cpu(stat_text) {
+    let cpu_reading = match parse_cpu(stat_text) {
         Ok(c) => c,
         Err(_) => return (ServerState::Failed, last_cpu),
     };
@@ -134,7 +186,7 @@ fn compute_next_state(
 
     // Compute CPU percent from delta
     let cpu_percent = match last_cpu {
-        Some(prev) => match compute_cpu_percent(prev, cpu_snapshot) {
+        Some(ref prev) => match compute_cpu_percent(prev.all, cpu_reading.all) {
             Some(p) => p,
             None => {
                 // delta zero — state unchanged, keep last_cpu
@@ -143,22 +195,34 @@ fn compute_next_state(
         },
         None => {
             // First reading — store snapshot, state unchanged (Waiting stays Waiting)
-            return (current_state, Some(cpu_snapshot));
+            return (current_state, Some(cpu_reading));
         }
+    };
+
+    // Compute new fields from deltas
+    let cpu_cores_percent = match &last_cpu {
+        Some(prev) => compute_cores_percent(&prev.cores, &cpu_reading.cores),
+        None => Vec::new(),
+    };
+    let cpu_steal_percent = match &last_cpu {
+        Some(prev) => compute_steal_percent(prev.all, cpu_reading.all).unwrap_or(0.0),
+        None => 0.0,
     };
 
     // Good reading with delta — Ready
     let health = HealthResponse {
         cpu_percent,
         memory_percent,
+        cpu_cores_percent,
+        cpu_steal_percent,
     };
-    (ServerState::Ready(health), Some(cpu_snapshot))
+    (ServerState::Ready(health), Some(cpu_reading))
 }
 
 /// Background reader task state
 pub struct ProcReader {
     state: Arc<RwLock<ServerState>>,
-    last_cpu: Arc<RwLock<Option<CpuSnapshot>>>,
+    last_cpu: Arc<RwLock<Option<CpuReading>>>,
 }
 
 impl ProcReader {
@@ -201,7 +265,7 @@ impl ProcReader {
 
         // Snapshot current state and last_cpu under read locks
         let current_state = self.state.read().await.clone();
-        let last_cpu = *self.last_cpu.read().await;
+        let last_cpu = self.last_cpu.read().await.clone();
 
         // Pure computation
         let (new_state, new_last_cpu) =
@@ -230,6 +294,11 @@ mod tests {
         "cpu 100 200 300 400 50 60 70 80 90 100\ncpu0 10 20 30 40 5 6 7 8 9 10\n";
     const STAT_INVALID: &str = "not a cpu line\n";
 
+    // Two-core test data
+    const STAT_2CORES_A: &str = "cpu 200 0 100 600 100 0 0 0 0 0\ncpu0 100 0 50 300 50 0 0 0 0 0\ncpu1 100 0 50 300 50 0 0 0 0 0\n";
+    const STAT_2CORES_B: &str = "cpu 300 0 150 700 100 0 0 50 0 0\ncpu0 180 0 70 300 50 0 0 0 0 0\ncpu1 120 0 80 400 50 0 0 50 0 0\n";
+    const STAT_2CORES_C: &str = "cpu 200 0 100 600 100 0 0 0 0 0\ncpu0 100 0 50 300 50 0 0 0 0 0\n";
+
     // Invented /proc/meminfo format for testing
     const MEMINFO_NORMAL: &str = "MemTotal: 1000000 kB\nMemFree: 200000 kB\nMemAvailable: 400000 kB\nBuffers: 50000 kB\nCached: 100000 kB\n";
     const MEMINFO_ZERO_TOTAL: &str =
@@ -240,27 +309,35 @@ mod tests {
 
     #[test]
     fn test_parse_cpu_basic() {
-        let snap = parse_cpu(STAT_1).expect("parse cpu");
+        let reading = parse_cpu(STAT_1).expect("parse cpu");
         // user=100, nice=200, system=300, idle=400, iowait=50, irq=60, softirq=70, steal=80
         // total = 100+200+300+400+50+60+70+80 = 1260
         // idle_total = 400+50 = 450
-        assert_eq!(snap.total, 1260);
-        assert_eq!(snap.idle_total, 450);
+        assert_eq!(reading.all.total, 1260);
+        assert_eq!(reading.all.idle_total, 450);
     }
 
     #[test]
     fn test_parse_cpu_guest_not_double_counted() {
         // guest=90, guest_nice=100 are in positions 9 and 10 — must be ignored
-        let snap = parse_cpu(STAT_1).expect("parse cpu");
+        let reading = parse_cpu(STAT_1).expect("parse cpu");
         // If guest were added, total would be 1260+90+100=1450
         // Our parse returns 1260, confirming guest not added
-        assert_eq!(snap.total, 1260);
+        assert_eq!(reading.all.total, 1260);
+    }
+
+    #[test]
+    fn test_parse_cpu_cores() {
+        let reading = parse_cpu(STAT_2CORES_A).expect("parse cpu 2 cores");
+        // A has 2 cores, cores[1].total is 500 (100+0+50+300+50+0+0+0)
+        assert_eq!(reading.cores.len(), 2);
+        assert_eq!(reading.cores[1].total, 500);
     }
 
     #[test]
     fn test_compute_cpu_percent() {
-        let prev = parse_cpu(STAT_1).unwrap();
-        let curr = parse_cpu(STAT_2).unwrap();
+        let prev = parse_cpu(STAT_1).unwrap().all;
+        let curr = parse_cpu(STAT_2).unwrap().all;
         // STAT_1: total=1260, idle=450
         // STAT_2: total=1386, idle=495
         // delta_total=126, delta_idle=45
@@ -271,10 +348,39 @@ mod tests {
 
     #[test]
     fn test_compute_cpu_percent_delta_zero() {
-        let prev = parse_cpu(STAT_1).unwrap();
-        let curr = parse_cpu(STAT_SAME).unwrap();
+        let prev = parse_cpu(STAT_1).unwrap().all;
+        let curr = parse_cpu(STAT_SAME).unwrap().all;
         let pct = compute_cpu_percent(prev, curr);
         assert_eq!(pct, None);
+    }
+
+    #[test]
+    fn test_cores_percent() {
+        let prev = parse_cpu(STAT_2CORES_A).unwrap();
+        let curr = parse_cpu(STAT_2CORES_B).unwrap();
+        // From A to B, cores give 100.0 and 50.0
+        let cores_pct = compute_cores_percent(&prev.cores, &curr.cores);
+        assert_eq!(cores_pct.len(), 2);
+        assert!((cores_pct[0] - 100.0).abs() < 0.01);
+        assert!((cores_pct[1] - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_steal_percent() {
+        let prev = parse_cpu(STAT_2CORES_A).unwrap().all;
+        let curr = parse_cpu(STAT_2CORES_B).unwrap().all;
+        // From A to B, steal gives 16.67 (50 of 300)
+        let steal_pct = compute_steal_percent(prev, curr).expect("steal percent");
+        assert!((steal_pct - 16.67).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_cores_count_change_gives_empty() {
+        let prev = parse_cpu(STAT_2CORES_A).unwrap();
+        let curr = parse_cpu(STAT_2CORES_C).unwrap();
+        // From A (2 cores) to C (1 core), list comes out empty
+        let cores_pct = compute_cores_percent(&prev.cores, &curr.cores);
+        assert!(cores_pct.is_empty());
     }
 
     #[test]
@@ -349,5 +455,24 @@ mod tests {
         let (_, last_cpu) = compute_next_state(ServerState::Waiting, None, STAT_1, MEMINFO_NORMAL);
         let (state, _) = compute_next_state(ServerState::Failed, last_cpu, STAT_2, MEMINFO_NORMAL);
         assert!(matches!(state, ServerState::Ready(_)));
+    }
+
+    #[test]
+    fn test_ready_has_cores_and_steal() {
+        let (_, last_cpu) =
+            compute_next_state(ServerState::Waiting, None, STAT_2CORES_A, MEMINFO_NORMAL);
+        let (state, _) = compute_next_state(
+            ServerState::Waiting,
+            last_cpu,
+            STAT_2CORES_B,
+            MEMINFO_NORMAL,
+        );
+        match state {
+            ServerState::Ready(health) => {
+                assert_eq!(health.cpu_cores_percent.len(), 2);
+                assert!((health.cpu_steal_percent - 16.67).abs() < 0.01);
+            }
+            _ => panic!("expected Ready"),
+        }
     }
 }
