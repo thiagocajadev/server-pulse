@@ -1,0 +1,415 @@
+//! Frontend components — pure view layer.
+//! Receives ready state and renders. No network, no timer, no browser APIs.
+//! Compiles with both `ssr` and `hydrate` features.
+
+use crate::panel::{PanelState, elapsed_seconds, format_percent};
+#[cfg(feature = "ssr")]
+use leptos::config::LeptosOptions;
+#[cfg(feature = "ssr")]
+use leptos::hydration::HydrationScripts;
+use leptos::prelude::*;
+
+/// Root component — holds page state and renders PanelView.
+#[component]
+pub fn App() -> impl IntoView {
+    let state = RwSignal::new(PanelState::Loading);
+    let now_seconds = RwSignal::new(0i64);
+
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| crate::poll::start_polling(state, now_seconds));
+
+    view! { <PanelView state=state now_seconds=now_seconds /> }
+}
+
+/// Full HTML document shell for SSR.
+#[cfg(feature = "ssr")]
+pub fn shell(options: LeptosOptions) -> impl IntoView {
+    view! {
+        <!DOCTYPE html>
+        <html lang="pt-BR">
+            <head>
+                <meta charset="utf-8"/>
+                <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                <title>"Server Pulse"</title>
+                <link rel="stylesheet" href="/pkg/server-pulse.css"/>
+                <HydrationScripts options/>
+            </head>
+            <body>
+                <App/>
+            </body>
+        </html>
+    }
+}
+
+/// A reading for a single metric (CPU or Memory).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reading {
+    /// Initial load, no value yet
+    Loading,
+    /// Got a value
+    Value(f32),
+    /// Had a value, now it's gone (error)
+    Missing,
+}
+
+/// A single metric card — CPU or Memory.
+#[component]
+pub fn MetricCard(
+    /// Card title, e.g. "CPU"
+    #[prop(into)]
+    label: &'static str,
+    /// Card subtitle, e.g. "uso do processador"
+    #[prop(into)]
+    sublabel: &'static str,
+    /// Current reading for this metric
+    reading: Reading,
+) -> impl IntoView {
+    view! {
+        <article class="card" aria-label=format!("{} {}", label, sublabel)>
+            <header class="card-header">
+                <h2 class="card-label">{label}</h2>
+                <p class="card-sublabel">{sublabel}</p>
+            </header>
+            <div class="card-body">
+                <div class="metric-value">
+                    {match reading {
+                        Reading::Loading => view! { <div class="skeleton" aria-hidden="true"></div> }.into_any(),
+                        Reading::Value(v) => view! { <span>{format_percent(v)}</span> }.into_any(),
+                        Reading::Missing => view! { <span>"—"</span> }.into_any(),
+                    }}
+                </div>
+                {match reading {
+                    Reading::Value(v) => view! {
+                        <div
+                            class="progress-bar"
+                            role="progressbar"
+                            aria-valuenow=v
+                            aria-valuemin="0"
+                            aria-valuemax="100"
+                            aria-label=format!("{} uso", label.to_lowercase())
+                        >
+                            <div class="progress-fill" style=format!("width: {}%;", v.clamp(0.0, 100.0))></div>
+                        </div>
+                    }.into_any(),
+                    _ => ().into_any(),
+                }}
+            </div>
+        </article>
+    }
+}
+
+/// The complete panel view — the whole page.
+#[component]
+pub fn PanelView(
+    /// Current panel state
+    #[prop(into)]
+    state: Signal<PanelState>,
+    /// Current time in seconds for elapsed calculation
+    #[prop(into)]
+    now_seconds: Signal<i64>,
+) -> impl IntoView {
+    // Extract readings for both metrics
+    let readings = move || match state.get() {
+        PanelState::Loading => (Reading::Loading, Reading::Loading),
+        PanelState::Ready(v) | PanelState::Stale(v) => (
+            Reading::Value(v.cpu_percent),
+            Reading::Value(v.memory_percent),
+        ),
+        PanelState::Unavailable => (Reading::Missing, Reading::Missing),
+    };
+
+    // Single error banner for the whole page (not per card)
+    let has_error =
+        Memo::new(move |_| matches!(state.get(), PanelState::Stale(_) | PanelState::Unavailable));
+
+    // Single "atualizado há" for the whole page
+    let fetched_at = move || match state.get() {
+        PanelState::Ready(v) | PanelState::Stale(v) => Some(v.fetched_at),
+        _ => None,
+    };
+    let elapsed = move || fetched_at().map(|ts| elapsed_seconds(ts, now_seconds.get()));
+
+    view! {
+        <main class="app">
+            <header class="app-header">
+                <h1>"Server Pulse"</h1>
+            </header>
+            <section class="metric-grid" aria-label="Métricas do sistema">
+                {move || {
+                    let (cpu, memory) = readings();
+                    view! {
+                        <MetricCard label="CPU" sublabel="uso do processador" reading=cpu />
+                        <MetricCard label="Memória" sublabel="uso da RAM" reading=memory />
+                    }
+                }}
+            </section>
+            {move || {
+                has_error.get().then(|| {
+                    view! {
+                        <div class="error-banner" role="alert">
+                            "Não foi possível atualizar as métricas"
+                        </div>
+                    }
+                })
+            }}
+            {move || {
+                elapsed().map(|secs| {
+                    view! {
+                        <p class="last-updated">
+                            {format!("atualizado há {} s", secs)}
+                        </p>
+                    }
+                })
+            }}
+            <footer class="footer">
+                <p>"Atualizado a cada 2 s"</p>
+            </footer>
+        </main>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panel::{HealthView, PanelState};
+    use leptos::prelude::{IntoView, Owner};
+
+    fn render_component<F, T>(f: F) -> String
+    where
+        F: FnOnce() -> T,
+        T: IntoView,
+    {
+        let owner = Owner::new();
+        owner.with(|| {
+            let view = f();
+            view.into_view().to_html()
+        })
+    }
+
+    #[test]
+    fn test_loading_state() {
+        let html = render_component(|| {
+            view! {
+                <PanelView
+                    state=PanelState::Loading
+                    now_seconds=1000
+                />
+            }
+        });
+
+        // Both cards show skeleton (count = 2)
+        assert_eq!(
+            html.matches("class=\"skeleton\"").count(),
+            2,
+            "should contain 2 skeletons"
+        );
+
+        // No progress bar fill (no value)
+        assert!(
+            !html.contains("progress-fill"),
+            "should not contain progress-fill when loading"
+        );
+
+        // No alert banner
+        assert!(
+            !html.contains("role=\"alert\""),
+            "should not contain alert when loading"
+        );
+
+        // No "atualizado há"
+        assert!(
+            !html.contains("atualizado há"),
+            "should not contain elapsed when loading"
+        );
+
+        // Footer present
+        assert!(
+            html.contains("Atualizado a cada 2 s"),
+            "should contain footer"
+        );
+    }
+
+    #[test]
+    fn test_ready_state() {
+        let html = render_component(|| {
+            let health = HealthView {
+                cpu_percent: 3.46,
+                memory_percent: 45.2,
+                fetched_at: 1000,
+            };
+            view! {
+                <PanelView
+                    state=PanelState::Ready(health)
+                    now_seconds=1004
+                />
+            }
+        });
+
+        // Formatted percentages with comma
+        assert!(html.contains("3,5%"), "should contain 3,5% for CPU");
+        assert!(html.contains("45,2%"), "should contain 45,2% for Memory");
+
+        // Elapsed: 1004 - 1000 = 4s (single occurrence for the page)
+        assert!(
+            html.matches("atualizado há 4 s").count() == 1,
+            "should contain elapsed 4s once"
+        );
+
+        // Progress bar with width
+        assert!(
+            html.contains("width: 3.46%"),
+            "should contain progress width for CPU"
+        );
+        assert!(
+            html.contains("width: 45.2%"),
+            "should contain progress width for Memory"
+        );
+
+        // ARIA attributes on progressbar
+        assert!(
+            html.contains("role=\"progressbar\""),
+            "should contain progressbar role"
+        );
+        assert!(
+            html.contains("aria-valuenow=\"3.46\""),
+            "should contain aria-valuenow for CPU"
+        );
+        assert!(
+            html.contains("aria-valuenow=\"45.2\""),
+            "should contain aria-valuenow for Memory"
+        );
+        assert!(
+            html.contains("aria-valuemin=\"0\""),
+            "should contain aria-valuemin"
+        );
+        assert!(
+            html.contains("aria-valuemax=\"100\""),
+            "should contain aria-valuemax"
+        );
+        assert!(
+            html.contains("aria-label=\"cpu uso\""),
+            "should contain aria-label for CPU"
+        );
+        assert!(
+            html.contains("aria-label=\"memória uso\""),
+            "should contain aria-label for Memory"
+        );
+
+        // No alert banner (single one for the page)
+        assert_eq!(
+            html.matches("role=\"alert\"").count(),
+            0,
+            "should not contain alert when ready"
+        );
+
+        // No skeleton
+        assert!(
+            !html.contains("skeleton"),
+            "should not contain skeleton when ready"
+        );
+
+        // Footer present
+        assert!(
+            html.contains("Atualizado a cada 2 s"),
+            "should contain footer"
+        );
+    }
+
+    #[test]
+    fn test_stale_state() {
+        let html = render_component(|| {
+            let health = HealthView {
+                cpu_percent: 10.0,
+                memory_percent: 20.0,
+                fetched_at: 500,
+            };
+            view! {
+                <PanelView
+                    state=PanelState::Stale(health)
+                    now_seconds=1500
+                />
+            }
+        });
+
+        // Shows values (same as ready)
+        assert!(html.contains("10,0%"), "should contain 10,0% for CPU");
+        assert!(html.contains("20,0%"), "should contain 20,0% for Memory");
+
+        // Elapsed: 1500 - 500 = 1000s (single occurrence for the page)
+        assert!(
+            html.matches("atualizado há 1000 s").count() == 1,
+            "should contain elapsed 1000s once"
+        );
+
+        // Alert banner present (single one for the page)
+        assert_eq!(
+            html.matches("role=\"alert\"").count(),
+            1,
+            "should contain exactly 1 alert when stale"
+        );
+        assert!(
+            html.contains("Não foi possível atualizar as métricas"),
+            "should contain error message"
+        );
+
+        // Progress bars present
+        assert!(
+            html.contains("width: 10%"),
+            "should contain progress width for CPU"
+        );
+        assert!(
+            html.contains("width: 20%"),
+            "should contain progress width for Memory"
+        );
+
+        // Footer present
+        assert!(
+            html.contains("Atualizado a cada 2 s"),
+            "should contain footer"
+        );
+    }
+
+    #[test]
+    fn test_unavailable_state() {
+        let html = render_component(|| {
+            view! {
+                <PanelView
+                    state=PanelState::Unavailable
+                    now_seconds=1000
+                />
+            }
+        });
+
+        // Shows "—" instead of numbers (count = 2, one per card)
+        assert_eq!(html.matches(">—<").count(), 2, "should contain 2 em dashes");
+
+        // No progress bar fill
+        assert!(
+            !html.contains("width: "),
+            "should not contain progress width when unavailable"
+        );
+
+        // Alert banner present (single one for the page)
+        assert_eq!(
+            html.matches("role=\"alert\"").count(),
+            1,
+            "should contain exactly 1 alert when unavailable"
+        );
+        assert!(
+            html.contains("Não foi possível atualizar as métricas"),
+            "should contain error message"
+        );
+
+        // No "atualizado há"
+        assert!(
+            !html.contains("atualizado há"),
+            "should not contain elapsed when unavailable"
+        );
+
+        // Footer present
+        assert!(
+            html.contains("Atualizado a cada 2 s"),
+            "should contain footer"
+        );
+    }
+}

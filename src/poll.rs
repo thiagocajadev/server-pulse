@@ -1,0 +1,73 @@
+//! Polling logic for the hydrate build.
+//! Only compiled with the `hydrate` feature.
+
+use std::time::Duration;
+
+use gloo_net::http::Request;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+
+use crate::panel::{ApiOutcome, PanelState, next_panel_state, outcome_from_response};
+use crate::types::HealthResponse;
+
+/// Current time in seconds since Unix epoch.
+fn current_seconds() -> i64 {
+    (js_sys::Date::now() / 1000.0) as i64
+}
+
+/// Fetch health from the API and convert to ApiOutcome.
+async fn fetch_outcome() -> ApiOutcome {
+    let response = match Request::get("/api/health").send().await {
+        Ok(resp) => resp,
+        Err(_) => return ApiOutcome::ServerError,
+    };
+
+    let status = response.status();
+    let body = if status == 200 {
+        response.json::<HealthResponse>().await.ok()
+    } else {
+        None
+    };
+
+    outcome_from_response(status, body)
+}
+
+/// Start polling the API every 2 seconds and update the panel state.
+/// Also updates `now_seconds` every 1 second for the elapsed display.
+pub fn start_polling(state: RwSignal<PanelState>, now_seconds: RwSignal<i64>) {
+    // Number of the last request sent and of the last response applied.
+    let sent_counter = StoredValue::new(0u32);
+    let applied_counter = StoredValue::new(0u32);
+
+    let poll_once = move || {
+        let this_sent = sent_counter.get_value() + 1;
+        sent_counter.set_value(this_sent);
+
+        spawn_local(async move {
+            let outcome = fetch_outcome().await;
+
+            // Ignore responses that arrived out of order.
+            if this_sent < applied_counter.get_value() {
+                return;
+            }
+            applied_counter.set_value(this_sent);
+
+            let now = current_seconds();
+            now_seconds.set(now);
+
+            let current = state.get_untracked();
+            let next = next_panel_state(current, outcome, now);
+            state.set(next);
+        });
+    };
+
+    // First call right away, then every 2 seconds.
+    poll_once();
+    set_interval(poll_once, Duration::from_secs(2));
+
+    // Keep "atualizado há X s" ticking once per second.
+    let tick = move || {
+        now_seconds.set(current_seconds());
+    };
+    set_interval(tick, Duration::from_secs(1));
+}
