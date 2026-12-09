@@ -4,6 +4,7 @@ use tokio::sync::RwLock;
 use tokio::time::interval;
 
 use crate::types::{HealthResponse, ServerState};
+use rustix::fs;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CpuSnapshot {
@@ -181,6 +182,26 @@ fn compute_cores_percent(prev: &[CpuSnapshot], curr: &[CpuSnapshot]) -> Vec<f32>
         .collect()
 }
 
+/// Pure function: compute disk usage percent from statvfs fields
+/// usado = blocks - bfree (saturating_sub)
+/// Returns 100 * usado / (usado + bavail), clamped 0 to 100
+/// Returns None when usado + bavail == 0
+fn compute_disk_percent(blocks: u64, bfree: u64, bavail: u64) -> Option<f32> {
+    let used = blocks.saturating_sub(bfree);
+    let total = used.saturating_add(bavail);
+    if total == 0 {
+        return None;
+    }
+    let percent = 100.0 * (used as f32 / total as f32);
+    Some(percent.clamp(0.0, 100.0))
+}
+
+/// Read disk usage percent for root filesystem
+fn read_disk_percent() -> Option<f32> {
+    let stat = fs::statvfs("/").ok()?;
+    compute_disk_percent(stat.f_blocks, stat.f_bfree, stat.f_bavail)
+}
+
 /// Pure function: given current state, last CPU reading, and fresh /proc texts,
 /// compute the next state and the next last_cpu reading.
 /// No async, no locks, no side effects.
@@ -189,6 +210,7 @@ fn compute_next_state(
     last_cpu: Option<CpuReading>,
     stat_text: &str,
     meminfo_text: &str,
+    disk_percent: Option<f32>,
 ) -> (ServerState, Option<CpuReading>) {
     // Try to parse both
     let cpu_reading = match parse_cpu(stat_text) {
@@ -199,6 +221,12 @@ fn compute_next_state(
     let mem_reading = match parse_mem(meminfo_text) {
         Ok(p) => p,
         Err(_) => return (ServerState::Failed, last_cpu),
+    };
+
+    // Disk percent: if None, treat as read failure (like other reads)
+    let disk_percent = match disk_percent {
+        Some(p) => p,
+        None => return (ServerState::Failed, last_cpu),
     };
 
     // Compute CPU percent from delta
@@ -233,6 +261,7 @@ fn compute_next_state(
         memory_cache_percent: mem_reading.cache_percent,
         cpu_cores_percent,
         cpu_steal_percent,
+        disk_percent,
     };
     (ServerState::Ready(health), Some(cpu_reading))
 }
@@ -281,13 +310,21 @@ impl ProcReader {
             }
         };
 
+        // Read disk percent
+        let disk_percent = read_disk_percent();
+
         // Snapshot current state and last_cpu under read locks
         let current_state = self.state.read().await.clone();
         let last_cpu = self.last_cpu.read().await.clone();
 
         // Pure computation
-        let (new_state, new_last_cpu) =
-            compute_next_state(current_state, last_cpu, &stat_text, &meminfo_text);
+        let (new_state, new_last_cpu) = compute_next_state(
+            current_state,
+            last_cpu,
+            &stat_text,
+            &meminfo_text,
+            disk_percent,
+        );
 
         // Single write
         *self.state.write().await = new_state;
@@ -449,70 +486,170 @@ mod tests {
 
     #[test]
     fn test_first_reading_stays_waiting() {
-        let (state, last_cpu) =
-            compute_next_state(ServerState::Waiting, None, STAT_1, MEMINFO_NORMAL);
+        let (state, last_cpu) = compute_next_state(
+            ServerState::Waiting,
+            None,
+            STAT_1,
+            MEMINFO_NORMAL,
+            Some(46.0),
+        );
         assert!(matches!(state, ServerState::Waiting));
         assert!(last_cpu.is_some());
     }
 
     #[test]
     fn test_second_reading_becomes_ready() {
-        let (_, last_cpu) = compute_next_state(ServerState::Waiting, None, STAT_1, MEMINFO_NORMAL);
-        let (state, _) = compute_next_state(ServerState::Waiting, last_cpu, STAT_2, MEMINFO_NORMAL);
+        let (_, last_cpu) = compute_next_state(
+            ServerState::Waiting,
+            None,
+            STAT_1,
+            MEMINFO_NORMAL,
+            Some(46.0),
+        );
+        let (state, _) = compute_next_state(
+            ServerState::Waiting,
+            last_cpu,
+            STAT_2,
+            MEMINFO_NORMAL,
+            Some(46.0),
+        );
         assert!(matches!(state, ServerState::Ready(_)));
     }
 
     #[test]
     fn test_invalid_stat_becomes_failed() {
-        let (state, _) =
-            compute_next_state(ServerState::Waiting, None, STAT_INVALID, MEMINFO_NORMAL);
+        let (state, _) = compute_next_state(
+            ServerState::Waiting,
+            None,
+            STAT_INVALID,
+            MEMINFO_NORMAL,
+            Some(46.0),
+        );
         assert!(matches!(state, ServerState::Failed));
     }
 
     #[test]
     fn test_invalid_meminfo_becomes_failed() {
-        let (state, _) = compute_next_state(ServerState::Waiting, None, STAT_1, MEMINFO_INVALID);
+        let (state, _) = compute_next_state(
+            ServerState::Waiting,
+            None,
+            STAT_1,
+            MEMINFO_INVALID,
+            Some(46.0),
+        );
         assert!(matches!(state, ServerState::Failed));
     }
 
     #[test]
     fn test_mem_total_zero_becomes_failed() {
-        let (state, _) = compute_next_state(ServerState::Waiting, None, STAT_1, MEMINFO_ZERO_TOTAL);
+        let (state, _) = compute_next_state(
+            ServerState::Waiting,
+            None,
+            STAT_1,
+            MEMINFO_ZERO_TOTAL,
+            Some(46.0),
+        );
         assert!(matches!(state, ServerState::Failed));
     }
 
     #[test]
     fn test_delta_zero_after_failed_stays_failed() {
-        let (_, last_cpu) = compute_next_state(ServerState::Waiting, None, STAT_1, MEMINFO_NORMAL);
-        let (state, _) =
-            compute_next_state(ServerState::Failed, last_cpu, STAT_SAME, MEMINFO_NORMAL);
+        let (_, last_cpu) = compute_next_state(
+            ServerState::Waiting,
+            None,
+            STAT_1,
+            MEMINFO_NORMAL,
+            Some(46.0),
+        );
+        let (state, _) = compute_next_state(
+            ServerState::Failed,
+            last_cpu,
+            STAT_SAME,
+            MEMINFO_NORMAL,
+            Some(46.0),
+        );
         assert!(matches!(state, ServerState::Failed));
     }
 
     #[test]
     fn test_good_reading_after_failed_becomes_ready() {
-        let (_, last_cpu) = compute_next_state(ServerState::Waiting, None, STAT_1, MEMINFO_NORMAL);
-        let (state, _) = compute_next_state(ServerState::Failed, last_cpu, STAT_2, MEMINFO_NORMAL);
+        let (_, last_cpu) = compute_next_state(
+            ServerState::Waiting,
+            None,
+            STAT_1,
+            MEMINFO_NORMAL,
+            Some(46.0),
+        );
+        let (state, _) = compute_next_state(
+            ServerState::Failed,
+            last_cpu,
+            STAT_2,
+            MEMINFO_NORMAL,
+            Some(46.0),
+        );
         assert!(matches!(state, ServerState::Ready(_)));
     }
 
     #[test]
     fn test_ready_has_cores_and_steal() {
-        let (_, last_cpu) =
-            compute_next_state(ServerState::Waiting, None, STAT_2CORES_A, MEMINFO_NORMAL);
+        let (_, last_cpu) = compute_next_state(
+            ServerState::Waiting,
+            None,
+            STAT_2CORES_A,
+            MEMINFO_NORMAL,
+            Some(46.0),
+        );
         let (state, _) = compute_next_state(
             ServerState::Waiting,
             last_cpu,
             STAT_2CORES_B,
             MEMINFO_NORMAL,
+            Some(46.0),
         );
         match state {
             ServerState::Ready(health) => {
                 assert_eq!(health.cpu_cores_percent.len(), 2);
                 assert!((health.cpu_steal_percent - 16.67).abs() < 0.01);
                 assert!((health.memory_cache_percent - 15.0).abs() < 0.01);
+                assert!((health.disk_percent - 46.0).abs() < 0.01);
             }
             _ => panic!("expected Ready"),
         }
+    }
+
+    // --- Disk tests ---
+
+    #[test]
+    fn test_disk_percent() {
+        // blocks=1000, bfree=400, bavail=300
+        // used = 1000 - 400 = 600
+        // total = 600 + 300 = 900
+        // percent = 100 * 600/900 = 66.67%
+        let pct = compute_disk_percent(1000, 400, 300).expect("disk percent");
+        assert!((pct - 66.67).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_disk_percent_empty() {
+        // blocks=0, bfree=0, bavail=0 => used + bavail = 0 => None
+        let pct = compute_disk_percent(0, 0, 0);
+        assert_eq!(pct, None);
+    }
+
+    #[test]
+    fn test_disk_missing_becomes_failed() {
+        // None disk_percent should become Failed
+        let (state, _) =
+            compute_next_state(ServerState::Waiting, None, STAT_1, MEMINFO_NORMAL, None);
+        assert!(matches!(state, ServerState::Failed));
+    }
+
+    #[test]
+    fn test_read_disk_real() {
+        // Real disk read should return Some value between 0 and 100
+        let pct = read_disk_percent();
+        assert!(pct.is_some());
+        let val = pct.unwrap();
+        assert!((0.0..=100.0).contains(&val));
     }
 }

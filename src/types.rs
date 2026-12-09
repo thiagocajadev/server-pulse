@@ -8,6 +8,7 @@ pub struct HealthResponse {
     pub memory_cache_percent: f32,
     pub cpu_cores_percent: Vec<f32>,
     pub cpu_steal_percent: f32,
+    pub disk_percent: f32,
 }
 
 /// Estado do servidor — três casos exclusivos
