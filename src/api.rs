@@ -79,6 +79,7 @@ mod tests {
                 m15: 30.0,
             },
             uptime_days: 3,
+            cpu_minutes: vec![10.0, 20.0],
         };
         let app = make_router(ServerState::Ready(health));
 
@@ -99,7 +100,7 @@ mod tests {
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
 
-        // Exactly eight fields: cpu_percent, memory_percent, memory_cache_percent, cpu_cores_percent, cpu_steal_percent, disk_percent, load_percent, uptime_days
+        // Exactly nine fields: cpu_percent, memory_percent, memory_cache_percent, cpu_cores_percent, cpu_steal_percent, disk_percent, load_percent, uptime_days, cpu_minutes
         assert_eq!(json.get("cpu_percent").unwrap().as_f64().unwrap(), 12.5);
         assert_eq!(json.get("memory_percent").unwrap().as_f64().unwrap(), 45.2);
         assert_eq!(
@@ -129,7 +130,7 @@ mod tests {
             20.0
         );
         assert_eq!(json.get("uptime_days").unwrap().as_u64().unwrap(), 3);
-        assert_eq!(json.as_object().unwrap().len(), 8);
+        assert_eq!(json.as_object().unwrap().len(), 9);
     }
 
     #[tokio::test]

@@ -19,6 +19,7 @@ pub struct HealthResponse {
     pub disk_percent: f32,
     pub load_percent: LoadPercent,
     pub uptime_days: u32,
+    pub cpu_minutes: Vec<f32>,
 }
 
 /// Estado do servidor — três casos exclusivos

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -5,6 +6,13 @@ use tokio::time::interval;
 
 use crate::types::{HealthResponse, LoadPercent, ServerState};
 use rustix::fs;
+
+/// Seconds between two readings of /proc.
+const TICK_SECONDS: u64 = 5;
+/// Readings that make one minute.
+const TICKS_PER_MINUTE: u32 = (60 / TICK_SECONDS) as u32;
+/// Minutes kept for the last-hour map.
+const MINUTES_KEPT: usize = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CpuSnapshot {
@@ -202,6 +210,45 @@ fn read_disk_percent() -> Option<f32> {
     compute_disk_percent(stat.f_blocks, stat.f_bfree, stat.f_bavail)
 }
 
+/// CPU averages per minute for the last hour, oldest first.
+#[derive(Debug, Default)]
+struct MinuteHistory {
+    sum: f32,
+    count: u32,
+    minutes: VecDeque<f32>,
+}
+
+impl MinuteHistory {
+    fn push(&mut self, cpu_percent: f32) {
+        self.sum += cpu_percent;
+        self.count += 1;
+        if self.count == TICKS_PER_MINUTE {
+            let avg = self.sum / self.count as f32;
+            self.minutes.push_back(avg);
+            if self.minutes.len() > MINUTES_KEPT {
+                self.minutes.pop_front();
+            }
+            self.sum = 0.0;
+            self.count = 0;
+        }
+    }
+
+    fn minutes(&self) -> Vec<f32> {
+        self.minutes.iter().copied().collect()
+    }
+}
+
+/// Pure function: compute the next state and attach minute history.
+fn with_history(state: ServerState, history: &mut MinuteHistory) -> ServerState {
+    if let ServerState::Ready(mut health) = state {
+        history.push(health.cpu_percent);
+        health.cpu_minutes = history.minutes();
+        ServerState::Ready(health)
+    } else {
+        state
+    }
+}
+
 /// Parse /proc/loadavg for the 1, 5, 15 minute load averages.
 /// Returns LoadPercent with each value as percentage of cores (0.0 to 100.0).
 /// Formula: 100 * load / cores, clamped to 100.0 max.
@@ -325,6 +372,7 @@ fn compute_next_state(
         disk_percent,
         load_percent,
         uptime_days,
+        cpu_minutes: Vec::new(),
     };
     (ServerState::Ready(health), Some(cpu_reading))
 }
@@ -333,6 +381,7 @@ fn compute_next_state(
 pub struct ProcReader {
     state: Arc<RwLock<ServerState>>,
     last_cpu: Arc<RwLock<Option<CpuReading>>>,
+    history: MinuteHistory,
 }
 
 impl ProcReader {
@@ -340,6 +389,7 @@ impl ProcReader {
         Self {
             state: Arc::new(RwLock::new(ServerState::Waiting)),
             last_cpu: Arc::new(RwLock::new(None)),
+            history: MinuteHistory::default(),
         }
     }
 
@@ -348,9 +398,9 @@ impl ProcReader {
     }
 
     /// Spawn the background task that reads /proc every 5 seconds
-    pub fn spawn(self) {
+    pub fn spawn(mut self) {
         tokio::spawn(async move {
-            let mut tick = interval(Duration::from_secs(5));
+            let mut tick = interval(Duration::from_secs(TICK_SECONDS));
             loop {
                 tick.tick().await;
                 self.read_once().await;
@@ -358,7 +408,7 @@ impl ProcReader {
         });
     }
 
-    async fn read_once(&self) {
+    async fn read_once(&mut self) {
         // Read all four files
         let stat_result = tokio::fs::read_to_string("/proc/stat").await;
         let meminfo_result = tokio::fs::read_to_string("/proc/meminfo").await;
@@ -390,6 +440,7 @@ impl ProcReader {
             disk_percent,
         };
         let (new_state, new_last_cpu) = compute_next_state(current_state, last_cpu, &texts);
+        let new_state = with_history(new_state, &mut self.history);
 
         // Single write
         *self.state.write().await = new_state;
@@ -732,5 +783,70 @@ mod tests {
     fn test_parse_uptime_invalid() {
         let result = parse_uptime_days("abc");
         assert!(result.is_err());
+    }
+
+    // --- Minute history tests ---
+
+    #[test]
+    fn test_history_averages_a_minute() {
+        let mut history = MinuteHistory::default();
+        for _ in 0..(TICKS_PER_MINUTE / 2) {
+            history.push(10.0);
+        }
+        for _ in 0..(TICKS_PER_MINUTE / 2) {
+            history.push(20.0);
+        }
+        assert_eq!(history.minutes(), vec![15.0]);
+    }
+
+    #[test]
+    fn test_history_partial_minute_not_shown() {
+        let mut history = MinuteHistory::default();
+        for _ in 0..(TICKS_PER_MINUTE - 1) {
+            history.push(10.0);
+        }
+        assert!(history.minutes().is_empty());
+    }
+
+    #[test]
+    fn test_history_keeps_60_minutes() {
+        let mut history = MinuteHistory::default();
+        for m in 1..=61 {
+            for _ in 0..TICKS_PER_MINUTE {
+                history.push(m as f32);
+            }
+        }
+        let minutes = history.minutes();
+        assert_eq!(minutes.len(), 60);
+        assert!((minutes[0] - 2.0).abs() < 0.01);
+        assert!((minutes[59] - 61.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_with_history_only_counts_ready() {
+        let mut history = MinuteHistory::default();
+
+        // Failed state should pass through unchanged
+        let state = with_history(ServerState::Failed, &mut history);
+        assert!(matches!(state, ServerState::Failed));
+
+        // 12 Ready readings with cpu_percent 30.0
+        for i in 0..12 {
+            let health = HealthResponse {
+                cpu_percent: 30.0,
+                ..Default::default()
+            };
+            let state = with_history(ServerState::Ready(health), &mut history);
+            if let ServerState::Ready(h) = state {
+                // Only the 12th (index 11) completes a full minute
+                if i == 11 {
+                    assert_eq!(h.cpu_minutes, vec![30.0]);
+                } else {
+                    assert!(h.cpu_minutes.is_empty());
+                }
+            } else {
+                panic!("expected Ready");
+            }
+        }
     }
 }
