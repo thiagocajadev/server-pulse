@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub struct HealthResponse {
     pub cpu_percent: f32,
     pub memory_percent: f32,
+    pub memory_cache_percent: f32,
     pub cpu_cores_percent: Vec<f32>,
     pub cpu_steal_percent: f32,
 }

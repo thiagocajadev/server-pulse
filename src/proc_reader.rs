@@ -18,6 +18,12 @@ struct CpuReading {
     cores: Vec<CpuSnapshot>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MemReading {
+    used_percent: f32,
+    cache_percent: f32,
+}
+
 #[derive(Debug)]
 enum ParseError {
     InvalidFormat,
@@ -82,9 +88,10 @@ fn parse_cpu(stat_text: &str) -> Result<CpuReading, ParseError> {
     Ok(CpuReading { all, cores })
 }
 
-/// Parse /proc/meminfo for MemTotal and MemAvailable (fallback: MemFree + Buffers + Cached)
-/// Returns memory_percent as f32 (0.0 to 100.0)
-fn parse_mem(meminfo_text: &str) -> Result<f32, ParseError> {
+/// Parse /proc/meminfo for MemTotal, MemAvailable (fallback: MemFree + Buffers + Cached),
+/// and Buffers + Cached for cache percent.
+/// Returns MemReading with used_percent and cache_percent (both 0.0 to 100.0).
+fn parse_mem(meminfo_text: &str) -> Result<MemReading, ParseError> {
     let mut mem_total: Option<u64> = None;
     let mut mem_available: Option<u64> = None;
     let mut mem_free: Option<u64> = None;
@@ -120,8 +127,18 @@ fn parse_mem(meminfo_text: &str) -> Result<f32, ParseError> {
         return Err(ParseError::InvalidFormat);
     }
 
-    let percent = 100.0 * (1.0 - (available as f32 / total as f32));
-    Ok(percent.clamp(0.0, 100.0))
+    let used_percent = 100.0 * (1.0 - (available as f32 / total as f32));
+    let used_percent = used_percent.clamp(0.0, 100.0);
+
+    let buffers_val = buffers.unwrap_or(0);
+    let cached_val = cached.unwrap_or(0);
+    let cache_percent = 100.0 * ((buffers_val + cached_val) as f32 / total as f32);
+    let cache_percent = cache_percent.clamp(0.0, 100.0 - used_percent);
+
+    Ok(MemReading {
+        used_percent,
+        cache_percent,
+    })
 }
 
 /// Compute CPU percent from two consecutive snapshots
@@ -179,7 +196,7 @@ fn compute_next_state(
         Err(_) => return (ServerState::Failed, last_cpu),
     };
 
-    let memory_percent = match parse_mem(meminfo_text) {
+    let mem_reading = match parse_mem(meminfo_text) {
         Ok(p) => p,
         Err(_) => return (ServerState::Failed, last_cpu),
     };
@@ -212,7 +229,8 @@ fn compute_next_state(
     // Good reading with delta — Ready
     let health = HealthResponse {
         cpu_percent,
-        memory_percent,
+        memory_percent: mem_reading.used_percent,
+        memory_cache_percent: mem_reading.cache_percent,
         cpu_cores_percent,
         cpu_steal_percent,
     };
@@ -385,25 +403,46 @@ mod tests {
 
     #[test]
     fn test_parse_mem_normal() {
-        let pct = parse_mem(MEMINFO_NORMAL).expect("parse mem");
+        let reading = parse_mem(MEMINFO_NORMAL).expect("parse mem");
         // MemTotal=1000000, MemAvailable=400000
         // 100 * (1 - 400000/1000000) = 60%
-        assert!((pct - 60.0).abs() < 0.01);
+        assert!((reading.used_percent - 60.0).abs() < 0.01);
     }
 
     #[test]
     fn test_parse_mem_fallback() {
-        let pct = parse_mem(MEMINFO_FALLBACK).expect("parse mem fallback");
+        let reading = parse_mem(MEMINFO_FALLBACK).expect("parse mem fallback");
         // MemTotal=1000000, MemFree=200000, Buffers=50000, Cached=100000
         // available = 200000+50000+100000 = 350000
         // 100 * (1 - 350000/1000000) = 65%
-        assert!((pct - 65.0).abs() < 0.01);
+        assert!((reading.used_percent - 65.0).abs() < 0.01);
     }
 
     #[test]
     fn test_parse_mem_zero_total() {
         let result = parse_mem(MEMINFO_ZERO_TOTAL);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_mem_cache() {
+        let reading = parse_mem(MEMINFO_NORMAL).expect("parse mem");
+        // Buffers=50000, Cached=100000, MemTotal=1000000
+        // cache = 100 * (50000+100000)/1000000 = 15%
+        assert!((reading.cache_percent - 15.0).abs() < 0.01);
+    }
+
+    const MEMINFO_BIG_CACHE: &str = "MemTotal: 1000000 kB\nMemFree: 50000 kB\nMemAvailable: 100000 kB\nBuffers: 0 kB\nCached: 300000 kB\n";
+
+    #[test]
+    fn test_mem_cache_capped() {
+        let reading = parse_mem(MEMINFO_BIG_CACHE).expect("parse mem big cache");
+        // MemTotal=1000000, MemAvailable=100000
+        // used = 100 * (1 - 100000/1000000) = 90%
+        // Buffers=0, Cached=300000, raw cache = 30%
+        // capped to 100 - 90 = 10%
+        assert!((reading.used_percent - 90.0).abs() < 0.01);
+        assert!((reading.cache_percent - 10.0).abs() < 0.01);
     }
 
     // --- compute_next_state tests ---
@@ -471,6 +510,7 @@ mod tests {
             ServerState::Ready(health) => {
                 assert_eq!(health.cpu_cores_percent.len(), 2);
                 assert!((health.cpu_steal_percent - 16.67).abs() < 0.01);
+                assert!((health.memory_cache_percent - 15.0).abs() < 0.01);
             }
             _ => panic!("expected Ready"),
         }
