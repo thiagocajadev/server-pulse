@@ -162,7 +162,7 @@ pub fn PanelView(
                 })
             }}
             <footer class="footer">
-                <p>"Atualizado a cada 2 s"</p>
+                <p>"Atualizado a cada 5 s"</p>
             </footer>
         </main>
     }
@@ -224,7 +224,7 @@ mod tests {
 
         // Footer present
         assert!(
-            html.contains("Atualizado a cada 2 s"),
+            html.contains("Atualizado a cada 5 s"),
             "should contain footer"
         );
     }
@@ -310,7 +310,7 @@ mod tests {
 
         // Footer present
         assert!(
-            html.contains("Atualizado a cada 2 s"),
+            html.contains("Atualizado a cada 5 s"),
             "should contain footer"
         );
     }
@@ -364,7 +364,7 @@ mod tests {
 
         // Footer present
         assert!(
-            html.contains("Atualizado a cada 2 s"),
+            html.contains("Atualizado a cada 5 s"),
             "should contain footer"
         );
     }
@@ -408,7 +408,7 @@ mod tests {
 
         // Footer present
         assert!(
-            html.contains("Atualizado a cada 2 s"),
+            html.contains("Atualizado a cada 5 s"),
             "should contain footer"
         );
     }

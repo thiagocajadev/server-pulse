@@ -173,10 +173,10 @@ impl ProcReader {
         self.state.clone()
     }
 
-    /// Spawn the background task that reads /proc every 2 seconds
+    /// Spawn the background task that reads /proc every 5 seconds
     pub fn spawn(self) {
         tokio::spawn(async move {
-            let mut tick = interval(Duration::from_secs(2));
+            let mut tick = interval(Duration::from_secs(5));
             loop {
                 tick.tick().await;
                 self.read_once().await;

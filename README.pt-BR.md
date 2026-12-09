@@ -19,7 +19,7 @@ Server Pulse é um pequeno painel web para quem roda um servidor Linux. Ele lê 
 ```mermaid
 flowchart LR
     proc["/proc no servidor Linux"]
-    loop["Lê a cada 2 segundos"]
+    loop["Lê a cada 5 segundos"]
     state["Guarda a última leitura na memória"]
     api["GET /api/health"]
     page["Página no navegador"]
@@ -84,6 +84,8 @@ Uma rota: `GET /api/health`.
 | 503 | Nenhuma leitura foi coletada ainda. | Mensagem em texto simples. |
 | 500 | O servidor falhou ao ler as métricas do sistema. | Mensagem em texto simples. |
 
+Uma resposta 200 pode ser guardada por 5 segundos por caches compartilhados, como uma CDN. O navegador pergunta de novo a cada vez. Respostas de erro nunca são guardadas.
+
 Exemplo de uma resposta 200:
 
 ```json
@@ -120,7 +122,7 @@ O que cada arquivo de `src/` faz:
 | `types.rs` | Define o estado compartilhado e a resposta da API. |
 | `app.rs` | Desenha a página e os quatro estados. |
 | `panel.rs` | Decide o estado da página e formata os números. |
-| `poll.rs` | Busca a API a cada 2 segundos no navegador. |
+| `poll.rs` | Busca a API a cada 5 segundos no navegador. |
 | `lib.rs` | Conecta os módulos para compilação de servidor e de navegador. |
 
 ## Situação
