@@ -18,8 +18,8 @@
 
 ## Success Patterns
 
-- **[lesson]** ([date], [cycle], [origin]): [what happened, and what to do next time]
-
 ## Research Findings
 
-- **[finding]** ([date], [cycle], [origin]): [what was verified, and where]
+- "O cargo-leptos não aceita --locked": a opção dele é --cargo-locked. (2026-12-09, feat: primeira entrega, tool)
+- "O pacote do cargo-leptos tem uma pasta": extrair com --strip-components=1. (2026-12-09, feat: primeira entrega, tool)
+- "Sem LEPTOS_SITE_ADDR o servidor escuta só dentro do container": na imagem, usar 0.0.0.0:8080. (2026-12-09, feat: primeira entrega, tool)
