@@ -53,6 +53,7 @@ output-name = "server-pulse"
 site-root = "target/site"
 site-pkg-dir = "pkg"
 style-file = "style/main.css"
+assets-dir = "public"
 site-addr = "127.0.0.1:3000"
 bin-features = ["ssr"]
 lib-features = ["hydrate"]
