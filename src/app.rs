@@ -18,9 +18,11 @@ pub fn App() -> impl IntoView {
     let state = RwSignal::new(PanelState::Loading);
     let now_seconds = RwSignal::new(0i64);
     let paused = RwSignal::new(false);
+    #[cfg(feature = "hydrate")]
+    let history = RwSignal::new(crate::panel::CpuHistory::default());
 
     #[cfg(feature = "hydrate")]
-    Effect::new(move |_| crate::poll::start_polling(state, now_seconds, paused));
+    Effect::new(move |_| crate::poll::start_polling(state, now_seconds, paused, history));
 
     view! {
         <svg width="0" height="0" style="position:absolute" aria-hidden="true" inner_html=ICON_SPRITE></svg>
@@ -216,8 +218,8 @@ pub fn PanelView(
     let readings = move || match state.get() {
         PanelState::Loading => (Reading::Loading, Reading::Loading),
         PanelState::Ready(v) | PanelState::Stale(v) => (
-            Reading::Value(v.cpu_percent),
-            Reading::Value(v.memory_percent),
+            Reading::Value(v.health.cpu_percent),
+            Reading::Value(v.health.memory_percent),
         ),
         PanelState::Unavailable => (Reading::Missing, Reading::Missing),
     };
@@ -274,6 +276,7 @@ pub fn PanelView(
 mod tests {
     use super::*;
     use crate::panel::{HealthView, PanelState};
+    use crate::types::HealthResponse;
     use leptos::prelude::{IntoView, Owner};
 
     fn render_component<F, T>(f: F) -> String
@@ -335,8 +338,11 @@ mod tests {
     fn test_ready_state() {
         let html = render_component(|| {
             let health = HealthView {
-                cpu_percent: 3.46,
-                memory_percent: 45.2,
+                health: HealthResponse {
+                    cpu_percent: 3.46,
+                    memory_percent: 45.2,
+                    ..Default::default()
+                },
                 fetched_at: 1000,
             };
             view! {
@@ -423,8 +429,11 @@ mod tests {
     fn test_stale_state() {
         let html = render_component(|| {
             let health = HealthView {
-                cpu_percent: 10.0,
-                memory_percent: 20.0,
+                health: HealthResponse {
+                    cpu_percent: 10.0,
+                    memory_percent: 20.0,
+                    ..Default::default()
+                },
                 fetched_at: 500,
             };
             view! {
