@@ -220,9 +220,10 @@ impl CpuHistory {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Summary {
     Connecting,
-    /// No answer from the server; `since` is the age of the values on screen, if any
+    /// No answer from the server; `with_values` when the last good values are still on screen.
+    /// No seconds count here: this sentence is a live region, and a ticking number would be read aloud every second.
     Offline {
-        since: Option<i64>,
+        with_values: bool,
     },
     CpuHigh {
         seconds: u32,
@@ -265,12 +266,10 @@ impl Summary {
     pub fn detail(self) -> String {
         match self {
             Summary::Connecting => String::new(),
-            Summary::Offline {
-                since: Some(seconds),
-            } => {
-                format!("Mostrando os últimos valores, de {seconds} s atrás. Tentando de novo.")
+            Summary::Offline { with_values: true } => {
+                "Mostrando os últimos valores recebidos. Tentando de novo.".to_string()
             }
-            Summary::Offline { since: None } => "Tentando de novo.".to_string(),
+            Summary::Offline { with_values: false } => "Tentando de novo.".to_string(),
             Summary::CpuHigh { seconds } => {
                 format!("Acima de 80% em {seconds} dos últimos 60 segundos.")
             }
@@ -281,13 +280,11 @@ impl Summary {
 }
 
 /// Picks the summary: no connection first, then high CPU in half of the last minute, then high memory.
-pub fn summary(state: &PanelState, history: &CpuHistory, now_seconds: i64) -> Summary {
+pub fn summary(state: &PanelState, history: &CpuHistory) -> Summary {
     match state {
         PanelState::Loading => Summary::Connecting,
-        PanelState::Unavailable => Summary::Offline { since: None },
-        PanelState::Stale(view) => Summary::Offline {
-            since: Some(elapsed_seconds(view.fetched_at, now_seconds)),
-        },
+        PanelState::Unavailable => Summary::Offline { with_values: false },
+        PanelState::Stale(_) => Summary::Offline { with_values: true },
         PanelState::Ready(view) => {
             let seconds = history.high_seconds();
             if seconds >= LAST_MINUTE as u32 * SAMPLE_SECONDS / 2 {
@@ -607,28 +604,25 @@ mod tests {
     fn test_summary_priority() {
         let calm = history(&[30.0; 12]);
         let busy = history(&[85.0; 6]);
+        assert_eq!(summary(&PanelState::Loading, &calm), Summary::Connecting);
         assert_eq!(
-            summary(&PanelState::Loading, &calm, 1030),
-            Summary::Connecting
+            summary(&PanelState::Unavailable, &busy),
+            Summary::Offline { with_values: false }
         );
         assert_eq!(
-            summary(&PanelState::Unavailable, &busy, 1030),
-            Summary::Offline { since: None }
+            summary(&PanelState::Stale(view(90.0, 90.0, 1000)), &busy),
+            Summary::Offline { with_values: true }
         );
         assert_eq!(
-            summary(&PanelState::Stale(view(90.0, 90.0, 1000)), &busy, 1030),
-            Summary::Offline { since: Some(30) }
-        );
-        assert_eq!(
-            summary(&PanelState::Ready(view(85.0, 90.0, 1000)), &busy, 1030),
+            summary(&PanelState::Ready(view(85.0, 90.0, 1000)), &busy),
             Summary::CpuHigh { seconds: 30 }
         );
         assert_eq!(
-            summary(&PanelState::Ready(view(30.0, 85.1, 1000)), &calm, 1030),
+            summary(&PanelState::Ready(view(30.0, 85.1, 1000)), &calm),
             Summary::MemoryHigh
         );
         assert_eq!(
-            summary(&PanelState::Ready(view(30.0, 85.0, 1000)), &calm, 1030),
+            summary(&PanelState::Ready(view(30.0, 85.0, 1000)), &calm),
             Summary::Calm
         );
     }
@@ -636,15 +630,15 @@ mod tests {
     #[test]
     fn test_summary_texts() {
         assert_eq!(
-            Summary::Offline { since: Some(35) }.detail(),
-            "Mostrando os últimos valores, de 35 s atrás. Tentando de novo."
+            Summary::Offline { with_values: true }.detail(),
+            "Mostrando os últimos valores recebidos. Tentando de novo."
         );
         assert_eq!(
             Summary::CpuHigh { seconds: 45 }.detail(),
             "Acima de 80% em 45 dos últimos 60 segundos."
         );
         assert_eq!(Summary::MemoryHigh.kind(), "warn");
-        assert_eq!(Summary::Offline { since: None }.icon(), "wifi-off");
+        assert_eq!(Summary::Offline { with_values: false }.icon(), "wifi-off");
     }
 
     #[test]
