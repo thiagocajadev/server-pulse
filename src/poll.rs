@@ -7,7 +7,7 @@ use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::panel::{ApiOutcome, PanelState, next_panel_state, outcome_from_response};
+use crate::panel::{ApiOutcome, CpuHistory, PanelState, next_panel_state, outcome_from_response};
 use crate::types::HealthResponse;
 
 /// Current time in seconds since Unix epoch.
@@ -35,10 +35,12 @@ async fn fetch_outcome() -> ApiOutcome {
 /// Start polling the API every 5 seconds and update the panel state.
 /// Also updates `now_seconds` every 1 second for the elapsed display.
 /// Skips requests while the panel is paused or the tab is hidden.
+/// Each good reading also goes into `history`, for the CPU chart.
 pub fn start_polling(
     state: RwSignal<PanelState>,
     now_seconds: RwSignal<i64>,
     paused: RwSignal<bool>,
+    history: RwSignal<CpuHistory>,
 ) {
     // Number of the last request sent and of the last response applied.
     let sent_counter = StoredValue::new(0u32);
@@ -59,6 +61,11 @@ pub fn start_polling(
 
             let now = current_seconds();
             now_seconds.set(now);
+
+            // Only good readings go into the 5-minute chart.
+            if let ApiOutcome::Ok(health) = &outcome {
+                history.update(|h| h.push(health.cpu_percent));
+            }
 
             let current = state.get_untracked();
             let next = next_panel_state(current, outcome, now);
