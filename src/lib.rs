@@ -9,6 +9,8 @@ pub mod app;
 
 pub mod panel;
 
+pub mod theme;
+
 #[cfg(feature = "ssr")]
 pub mod proc_reader;
 
