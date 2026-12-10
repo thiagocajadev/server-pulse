@@ -148,6 +148,53 @@ pub fn ThemeMenu() -> impl IntoView {
     }
 }
 
+/// The "Sobre" button and the dialog it opens: what the panel shows, what it never shows, and who made it.
+#[component]
+fn About() -> impl IntoView {
+    let dialog = NodeRef::<leptos::html::Dialog>::new();
+
+    view! {
+        <button class="iconbtn" id="about-btn" type="button" aria-haspopup="dialog"
+            aria-label="Sobre o painel" title="Sobre"
+            on:click=move |_| {
+                if let Some(dialog) = dialog.get() {
+                    let _ = dialog.show_modal();
+                }
+            }>
+            <Icon name="info" />
+        </button>
+        <dialog class="dialog" id="about" aria-labelledby="about-title" node_ref=dialog>
+            <header>
+                <h2 id="about-title"><Icon name="activity" />"Sobre o Server Pulse"</h2>
+                <button class="iconbtn" type="button" aria-label="Fechar"
+                    on:click=move |_| {
+                        if let Some(dialog) = dialog.get() {
+                            dialog.close();
+                        }
+                    }>
+                    <Icon name="x" />
+                </button>
+            </header>
+            <div class="body">
+                <p class="lead">"Oi! Este é o pulso de um servidor de verdade, ao vivo. Fiz para mostrar como ele está, sem expor nada que identifique a máquina."</p>
+                <ul class="facts">
+                    <li><Icon name="refresh-cw" /><p><b>"Atualiza a cada 5 segundos."</b>" Quer olhar com calma? Aperte o pause lá em cima."</p></li>
+                    <li><Icon name="chart-line" /><p><b>"Os gráficos começam quando você abre a página."</b>" Picos e médias ficam só no seu navegador, então recarregou, começa de novo. O mapa da última hora vem do servidor."</p></li>
+                    <li><Icon name="shield-check" /><p><b>"Só números de uso."</b>" Nada de endereço, nome da máquina, processo, versão ou porta."</p></li>
+                    <li><Icon name="palette" /><p><b>"Segue o tema do seu sistema."</b>" Prefere outro? Troque no botão de tema: claro, escuro ou alto contraste."</p></li>
+                    <li><Icon name="bot" /><p><b>"Quem escreve o código são IAs."</b>" A Hermes fez o servidor e o começo da tela, em tarefas pequenas, e o Claude terminou e revisou. Eu aprovo cada mudança antes de ir ao ar."</p></li>
+                </ul>
+                <footer class="about-foot">
+                    <a href="https://github.com/thiagocajadev/server-pulse" target="_blank" rel="noopener noreferrer">
+                        <Icon name="code-xml" />"Ver o código no GitHub"<Icon name="external-link" />
+                    </a>
+                    <span>"Feito com Rust, Axum e Leptos "<svg class="icon heart" aria-hidden="true"><use href="#i-heart" /></svg></span>
+                </footer>
+            </div>
+        </dialog>
+    }
+}
+
 /// Minutes in the heat map: one square per minute of the last hour.
 const HEAT_MINUTES: usize = 60;
 
@@ -451,6 +498,7 @@ pub fn PanelView(
                     <svg class="icon" aria-hidden="true"><use href=move || if paused.get() { "#i-play" } else { "#i-pause" } /></svg>
                 </button>
                 <ThemeMenu />
+                <About />
             </header>
 
             <p class=move || format!("summary {}", page_summary().kind()) role="status">
@@ -616,6 +664,20 @@ mod tests {
         assert!(html.contains("#i-monitor"));
         assert_eq!(html.matches("role=\"menuitemradio\"").count(), 4);
         assert_eq!(html.matches("aria-checked=\"true\"").count(), 1);
+    }
+
+    #[test]
+    fn test_about_starts_closed() {
+        let html = render(PanelState::Loading, &[]);
+        assert!(html.contains("aria-label=\"Sobre o painel\""));
+        assert!(html.contains("Sobre o Server Pulse"));
+        assert!(html.contains("rel=\"noopener noreferrer\""));
+        let dialog_tag = &html[html.find("<dialog").unwrap()..];
+        let dialog_tag = &dialog_tag[..dialog_tag.find('>').unwrap()];
+        assert!(
+            !dialog_tag.contains("open"),
+            "the dialog opens only on click"
+        );
     }
 
     #[test]
