@@ -34,7 +34,7 @@ async fn health_handler(State(state): State<ApiState>) -> Response {
         ServerState::Ready(health) => (
             StatusCode::OK,
             [(header::CACHE_CONTROL, "public, max-age=0, s-maxage=5")],
-            Json(health.clone()),
+            Json(health.rounded()),
         )
             .into_response(),
         ServerState::Failed => (
