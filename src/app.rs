@@ -2,23 +2,29 @@
 //! Receives ready state and renders. No network, no timer, no browser APIs.
 //! Compiles with both `ssr` and `hydrate` features.
 
-use crate::panel::{PanelState, elapsed_seconds, format_percent};
+use crate::panel::{PanelState, format_percent, status_line};
 #[cfg(feature = "ssr")]
 use leptos::config::LeptosOptions;
 #[cfg(feature = "ssr")]
 use leptos::hydration::HydrationScripts;
 use leptos::prelude::*;
 
+const ICON_SPRITE: &str = include_str!("icons.svg");
+
 /// Root component — holds page state and renders PanelView.
 #[component]
 pub fn App() -> impl IntoView {
     let state = RwSignal::new(PanelState::Loading);
     let now_seconds = RwSignal::new(0i64);
+    let paused = RwSignal::new(false);
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| crate::poll::start_polling(state, now_seconds));
 
-    view! { <PanelView state=state now_seconds=now_seconds /> }
+    view! {
+        <svg width="0" height="0" style="position:absolute" aria-hidden="true" inner_html=ICON_SPRITE></svg>
+        <PanelView state=state now_seconds=now_seconds paused=paused />
+    }
 }
 
 /// Full HTML document shell for SSR.
@@ -50,6 +56,12 @@ pub enum Reading {
     Value(f32),
     /// Had a value, now it's gone (error)
     Missing,
+}
+
+/// One icon from the sprite, drawn in the current text color.
+#[component]
+pub fn Icon(name: &'static str) -> impl IntoView {
+    view! { <svg class="icon" aria-hidden="true"><use href=format!("#i-{name}") /></svg> }
 }
 
 /// A single metric card — CPU or Memory.
@@ -107,6 +119,9 @@ pub fn PanelView(
     /// Current time in seconds for elapsed calculation
     #[prop(into)]
     now_seconds: Signal<i64>,
+    /// True while the person paused the updates
+    #[prop(optional)]
+    paused: RwSignal<bool>,
 ) -> impl IntoView {
     // Extract readings for both metrics
     let readings = move || match state.get() {
@@ -122,17 +137,23 @@ pub fn PanelView(
     let has_error =
         Memo::new(move |_| matches!(state.get(), PanelState::Stale(_) | PanelState::Unavailable));
 
-    // Single "atualizado há" for the whole page
-    let fetched_at = move || match state.get() {
-        PanelState::Ready(v) | PanelState::Stale(v) => Some(v.fetched_at),
-        _ => None,
-    };
-    let elapsed = move || fetched_at().map(|ts| elapsed_seconds(ts, now_seconds.get()));
+    let status = move || status_line(&state.get(), paused.get(), now_seconds.get());
 
     view! {
-        <main class="app">
-            <header class="app-header">
-                <h1>"Server Pulse"</h1>
+        <main class="page">
+            <header class="top">
+                <h1 class="brand"><Icon name="activity" />"Server Pulse"</h1>
+                <div class=move || status().class id="status">
+                    <span class="dot" aria-hidden="true"></span>
+                    <span id="status-text">{move || status().text}</span>
+                    <span class="when">{move || status().since.map(|s| format!("· há {s} s")).unwrap_or_default()}</span>
+                </div>
+                <button class="iconbtn" id="pause" type="button"
+                  aria-pressed=move || paused.get().to_string()
+                  aria-label="Pausar atualização" title="Pausar atualização"
+                  on:click=move |_| paused.update(|p| *p = !*p)>
+                    <svg class="icon" aria-hidden="true"><use href=move || if paused.get() { "#i-play" } else { "#i-pause" } /></svg>
+                </button>
             </header>
             <section class="metric-grid" aria-label="Métricas do sistema">
                 {move || {
@@ -149,15 +170,6 @@ pub fn PanelView(
                         <div class="error-banner" role="alert">
                             "Não foi possível atualizar as métricas"
                         </div>
-                    }
-                })
-            }}
-            {move || {
-                elapsed().map(|secs| {
-                    view! {
-                        <p class="last-updated">
-                            {format!("atualizado há {} s", secs)}
-                        </p>
                     }
                 })
             }}
@@ -216,9 +228,9 @@ mod tests {
             "should not contain alert when loading"
         );
 
-        // No "atualizado há"
+        // No "· há"
         assert!(
-            !html.contains("atualizado há"),
+            !html.contains("· há"),
             "should not contain elapsed when loading"
         );
 
@@ -249,11 +261,13 @@ mod tests {
         assert!(html.contains("3,5%"), "should contain 3,5% for CPU");
         assert!(html.contains("45,2%"), "should contain 45,2% for Memory");
 
-        // Elapsed: 1004 - 1000 = 4s (single occurrence for the page)
+        // Top bar
+        assert!(html.contains("Ao vivo"), "should contain Ao vivo");
         assert!(
-            html.matches("atualizado há 4 s").count() == 1,
-            "should contain elapsed 4s once"
+            html.contains("aria-pressed=\"false\""),
+            "should contain aria-pressed=false"
         );
+        assert!(html.contains("#i-pause"), "should contain pause icon");
 
         // Progress bar with width
         assert!(
@@ -335,9 +349,10 @@ mod tests {
         assert!(html.contains("10,0%"), "should contain 10,0% for CPU");
         assert!(html.contains("20,0%"), "should contain 20,0% for Memory");
 
-        // Elapsed: 1500 - 500 = 1000s (single occurrence for the page)
+        // Top bar
+        assert!(html.contains("Sem conexão"), "should contain Sem conexão");
         assert!(
-            html.matches("atualizado há 1000 s").count() == 1,
+            html.matches("· há 1000 s").count() == 1,
             "should contain elapsed 1000s once"
         );
 
@@ -400,9 +415,9 @@ mod tests {
             "should contain error message"
         );
 
-        // No "atualizado há"
+        // No "· há"
         assert!(
-            !html.contains("atualizado há"),
+            !html.contains("· há"),
             "should not contain elapsed when unavailable"
         );
 
@@ -411,5 +426,11 @@ mod tests {
             html.contains("Atualizado a cada 5 s"),
             "should contain footer"
         );
+    }
+
+    #[test]
+    fn test_sprite_has_all_icons() {
+        assert_eq!(ICON_SPRITE.matches("<symbol").count(), 30);
+        assert!(ICON_SPRITE.contains("id=\"i-check\""));
     }
 }
