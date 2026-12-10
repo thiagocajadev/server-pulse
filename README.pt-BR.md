@@ -2,7 +2,7 @@
 <div align="center">
   <h1 align="center">server-pulse</h1>
   <p align="center">
-    Um painel web somente leitura que mostra o uso de CPU e de memória ao vivo para quem roda um servidor Linux.<br>
+    Um painel web somente leitura que mostra o uso de um servidor Linux ao vivo, só em porcentagem.<br>
     <a href="README.md">English version</a>
   </p>
   <a href="https://github.com/thiagocajadev/server-pulse/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/thiagocajadev/server-pulse/ci.yml?branch=main&style=flat-square&logo=github&label=CI" alt="Status do CI" /></a>
@@ -14,13 +14,13 @@
 
 <br>
 
-Server Pulse é um pequeno painel web para quem roda um servidor Linux. Ele lê as métricas do sistema e mostra só o uso de CPU e o uso de memória, em porcentagem. Se você quer rodar o painel, leia [Como usar](#como-usar). Se você quer mudar o código, leia [Desenvolvimento](#desenvolvimento).
+Server Pulse é um pequeno painel web para quem roda um servidor Linux. Ele lê as métricas do sistema e mostra CPU, memória, núcleos, carga, disco e a última hora da CPU, só em porcentagem. Se você quer rodar o painel, leia [Como usar](#como-usar). Se você quer mudar o código, leia [Desenvolvimento](#desenvolvimento).
 
 ```mermaid
 flowchart LR
     proc["/proc no servidor Linux"]
     loop["Lê a cada 5 segundos"]
-    state["Guarda a última leitura na memória"]
+    state["Guarda a última leitura e as médias da última hora"]
     api["GET /api/health"]
     page["Página no navegador"]
     proc --> loop --> state --> api --> page
@@ -65,14 +65,19 @@ Passos:
 
 ## O que você vê
 
-A página tem dois cartões: CPU e Memória. Cada cartão mostra um de quatro estados.
+- **Topo:** o status ao vivo, com a idade da última leitura, o botão de pausar, o menu de tema (Sistema, Claro, Escuro e Alto contraste) e o Sobre. A página também pausa sozinha enquanto a aba está escondida.
+- **Resumo:** uma frase, nesta ordem de prioridade: sem conexão, CPU alta (acima de 80% em metade do último minuto), memória alta (acima de 85%) ou tudo tranquilo.
+- **Seis cartões:**
+  - CPU, com o gráfico de 5 minutos, a linha de 80%, a tendência, o pico e a média;
+  - Memória, numa rosca e numa barra com o uso, o cache e o livre;
+  - Por núcleo, e a CPU usada pela nuvem (steal);
+  - Carga média de 1, 5 e 15 minutos, em % dos núcleos;
+  - Disco, e há quantos dias inteiros o servidor está ligado;
+  - A última hora num mapa de calor, um quadrado por minuto.
 
-| Estado | O que a página mostra |
-| :----- | :------------------- |
-| Carregando | Espaços reservados enquanto a primeira requisição acontece, ou enquanto o servidor ainda não tem uma leitura. |
-| Ao vivo | A porcentagem atual de cada métrica. |
-| Falha | O último valor conhecido e um aviso. |
-| Sem dados | Traços e um aviso, quando a requisição falha e não existe valor anterior. |
+O gráfico, o pico e a média começam quando a página abre e ficam só no navegador. O mapa de calor vem do servidor.
+
+Antes da primeira leitura, os cartões guardam o lugar com espaços reservados. Quando uma requisição falha, a página mantém os últimos valores e avisa.
 
 ## API
 
@@ -80,27 +85,55 @@ Uma rota: `GET /api/health`.
 
 | Código | Quando acontece | Resposta |
 | :----- | :-------------- | :------- |
-| 200 | Há uma leitura disponível. | JSON com dois campos. |
+| 200 | Há uma leitura disponível. | JSON com os nove campos abaixo. |
 | 503 | Nenhuma leitura foi coletada ainda. | Mensagem em texto simples. |
 | 500 | O servidor falhou ao ler as métricas do sistema. | Mensagem em texto simples. |
 
 Uma resposta 200 pode ser guardada por 5 segundos por caches compartilhados, como uma CDN. O navegador pergunta de novo a cada vez. Respostas de erro nunca são guardadas.
+
+Todo valor é uma porcentagem de 0 a 100, exceto onde indicado.
+
+| Campo | De onde vem | Observação |
+| :---- | :---------- | :--------- |
+| `cpu_percent` | `/proc/stat` | CPU em uso |
+| `cpu_cores_percent` | `/proc/stat` | lista, uma por núcleo |
+| `cpu_steal_percent` | `/proc/stat` | CPU usada pela nuvem |
+| `memory_percent` | `/proc/meminfo` | memória em uso |
+| `memory_cache_percent` | `/proc/meminfo` | memória em cache |
+| `load_percent` | `/proc/loadavg` | `m1`, `m5` e `m15`, em % dos núcleos; pode passar de 100 |
+| `disk_percent` | `statvfs` de `/` | disco em uso |
+| `uptime_days` | `/proc/uptime` | dias inteiros, arredondado para baixo |
+| `cpu_minutes` | memória do servidor | até 60 médias por minuto, a mais antiga primeiro; começa vazia quando o servidor reinicia |
 
 Exemplo de uma resposta 200:
 
 ```json
 {
   "cpu_percent": 12.5,
-  "memory_percent": 45.2
+  "memory_percent": 45.2,
+  "memory_cache_percent": 30.0,
+  "cpu_cores_percent": [10.0, 15.0],
+  "cpu_steal_percent": 0.5,
+  "disk_percent": 46.0,
+  "load_percent": { "m1": 10.0, "m5": 20.0, "m15": 30.0 },
+  "uptime_days": 3,
+  "cpu_minutes": [20.1, 24.8, 19.5]
 }
 ```
 
 ## Privacidade
 
-- A API devolve só dois campos: `cpu_percent` e `memory_percent`.
-- O servidor só lê `/proc` e não precisa de privilégios especiais.
+- A API devolve só os nove campos acima, todos em porcentagem ou em dias inteiros. Nada em GB, nenhum total, nenhum nome.
+- O servidor só lê `/proc` e o tamanho de `/`, e não precisa de privilégios especiais.
 - Ele não escreve no disco.
 - Ele nunca mostra endereço IP, nome da máquina, processo, versão de programa ou porta do servidor.
+
+## Segurança
+
+- Toda resposta leva `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `X-Frame-Options`, `Cross-Origin-Opener-Policy` e `Cross-Origin-Resource-Policy`, e nenhum cabeçalho `Server`.
+- Cada página leva uma Content Security Policy com um nonce daquela resposta, por enquanto como `Content-Security-Policy-Report-Only`. A página não tem estilo inline, então a política pode proibi-lo.
+- O corpo de uma requisição tem no máximo 1 KB, uma requisição dura no máximo 10 segundos, e acima de 64 requisições ao mesmo tempo o servidor responde 503 na hora.
+- A imagem do contêiner é [distroless](https://github.com/GoogleContainerTools/distroless) `cc-debian13`, roda como `nonroot` e se confere com `server-pulse --healthcheck`, sem shell nem curl dentro.
 
 ## Desenvolvimento
 
@@ -116,19 +149,29 @@ O que cada arquivo de `src/` faz:
 
 | Arquivo | Função |
 | :------ | :----- |
-| `main.rs` | Inicia o servidor Axum e o leitor em segundo plano. |
+| `main.rs` | Inicia o servidor Axum e o leitor em segundo plano, ou roda a checagem de saúde. |
 | `api.rs` | Serve `GET /api/health` com os três códigos de status. |
-| `proc_reader.rs` | Lê o uso de CPU e de memória em `/proc`. |
+| `proc_reader.rs` | Lê `/proc` e o disco, e guarda as médias da última hora. |
 | `types.rs` | Define o estado compartilhado e a resposta da API. |
-| `app.rs` | Desenha a página e os quatro estados. |
-| `panel.rs` | Decide o estado da página e formata os números. |
-| `poll.rs` | Busca a API a cada 5 segundos no navegador. |
+| `security.rs` | Põe os cabeçalhos de segurança, os limites e a Content Security Policy. |
+| `healthcheck.rs` | Pergunta `/api/health` ao servidor em execução, para o contêiner. |
+| `app.rs` | Desenha a página: topo, resumo, cartões e Sobre. |
+| `panel.rs` | Decide o estado da página, o resumo, o gráfico e o formato dos números. |
+| `theme.rs` | Os quatro temas, e onde o navegador guarda a escolha. |
+| `poll.rs` | Busca a API a cada 5 segundos no navegador, e pausa. |
+| `icons.svg` | Os ícones Lucide usados na página, num sprite só. |
 | `lib.rs` | Conecta os módulos para compilação de servidor e de navegador. |
 
 ## Situação
 
-A primeira versão está em desenvolvimento. Ainda não há imagem de contêiner nem endereço público.
+A imagem do contêiner é montada pelo CI. O painel ainda não tem endereço público.
+
+## Créditos e licenças
+
+- Fontes: [Space Grotesk](https://github.com/floriankarsten/space-grotesk) e [Manrope](https://github.com/googlefonts/manrope), sob a SIL Open Font License 1.1. Elas vão junto com a página, em `public/fonts`.
+- Ícones: [Lucide](https://lucide.dev), sob a licença ISC. Alguns vêm do [Feather](https://feathericons.com), sob a licença MIT.
+- Os textos completos das licenças estão em [`licenses/`](licenses).
 
 ## Como é feito
 
-Este projeto é um experimento. O código é escrito por um agente de IA, o Hermes Bot, usando [spec-driven-guide](https://github.com/thiagocajadev/spec-driven-guide). O trabalho acontece em tarefas pequenas. Outra IA revisa cada mudança, e uma pessoa aprova antes de ela entrar na branch `main`.
+Este projeto é um experimento com agentes de IA, usando [spec-driven-guide](https://github.com/thiagocajadev/spec-driven-guide). A Hermes, um agente de IA, escreveu o servidor, o visual novo, o topo, a pausa e os temas, em tarefas pequenas revisadas pelo Claude. O Claude escreveu o resto da página e o hardening. Uma pessoa aprova cada mudança antes de ela entrar na branch `main`.

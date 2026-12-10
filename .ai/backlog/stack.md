@@ -21,7 +21,7 @@
 
 ### Container
 
-- `Debian 13 (trixie)`: base da imagem arm64, usuário comum
+- `distroless cc-debian13`: base da imagem arm64, usuário `nonroot`, sem shell; checagem de saúde por `server-pulse --healthcheck`
 
 ### Scripts
 
