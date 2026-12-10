@@ -3,6 +3,7 @@
 //! Compiles with both `ssr` and `hydrate` features.
 
 use crate::panel::{PanelState, format_percent, status_line};
+use crate::theme::Theme;
 #[cfg(feature = "ssr")]
 use leptos::config::LeptosOptions;
 #[cfg(feature = "ssr")]
@@ -37,6 +38,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
                 <title>"Server Pulse"</title>
+                <script inner_html=crate::theme::EARLY_SCRIPT></script>
                 <link rel="stylesheet" href="/pkg/server-pulse.css"/>
                 <HydrationScripts options/>
             </head>
@@ -62,6 +64,45 @@ pub enum Reading {
 #[component]
 pub fn Icon(name: &'static str) -> impl IntoView {
     view! { <svg class="icon" aria-hidden="true"><use href=format!("#i-{name}") /></svg> }
+}
+
+/// The theme button and its menu with the four themes.
+#[component]
+pub fn ThemeMenu() -> impl IntoView {
+    let theme = RwSignal::new(Theme::Auto);
+    let open = RwSignal::new(false);
+
+    // why: the server can't know the saved theme; after hydration, show the one the early script applied
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| theme.set(crate::theme::current()));
+
+    view! {
+        <div class="theme">
+            <button class="iconbtn" id="theme-btn" type="button"
+                aria-haspopup="menu" aria-controls="theme-menu"
+                aria-expanded=move || open.get().to_string()
+                aria-label="Tema" title="Tema"
+                on:click=move |_| open.update(|o| *o = !*o)>
+                <svg class="icon" aria-hidden="true"><use href=move || format!("#i-{}", theme.get().icon()) /></svg>
+            </button>
+            <div class="menu" id="theme-menu" role="menu" aria-label="Tema" hidden=move || !open.get()>
+                {Theme::ALL.into_iter().map(|t| view! {
+                    <button type="button" role="menuitemradio"
+                        aria-checked=move || (theme.get() == t).to_string()
+                        on:click=move |_| {
+                            theme.set(t);
+                            #[cfg(feature = "hydrate")]
+                            crate::theme::apply(t);
+                            open.set(false);
+                        }>
+                        <Icon name=t.icon() />
+                        {t.label()}
+                        <svg class="check" aria-hidden="true"><use href="#i-check" /></svg>
+                    </button>
+                }).collect_view()}
+            </div>
+        </div>
+    }
 }
 
 /// A single metric card — CPU or Memory.
@@ -154,6 +195,7 @@ pub fn PanelView(
                   on:click=move |_| paused.update(|p| *p = !*p)>
                     <svg class="icon" aria-hidden="true"><use href=move || if paused.get() { "#i-play" } else { "#i-pause" } /></svg>
                 </button>
+                <ThemeMenu />
             </header>
             <section class="metric-grid" aria-label="Métricas do sistema">
                 {move || {
@@ -432,5 +474,42 @@ mod tests {
     fn test_sprite_has_all_icons() {
         assert_eq!(ICON_SPRITE.matches("<symbol").count(), 30);
         assert!(ICON_SPRITE.contains("id=\"i-check\""));
+    }
+
+    #[test]
+    fn test_theme_menu_starts_closed() {
+        let html = render_component(|| {
+            view! { <ThemeMenu /> }
+        });
+
+        // Button
+        assert!(
+            html.contains("id=\"theme-btn\""),
+            "should contain theme-btn"
+        );
+        assert!(
+            html.contains("aria-expanded=\"false\""),
+            "should have aria-expanded=false"
+        );
+
+        // Menu
+        assert!(html.contains("role=\"menu\""), "should contain role=menu");
+        assert!(
+            html.contains("Alto contraste"),
+            "should contain Alto contraste"
+        );
+        assert!(html.contains("#i-monitor"), "should contain monitor icon");
+
+        // 4 menuitemradio, 1 checked
+        assert_eq!(
+            html.matches("role=\"menuitemradio\"").count(),
+            4,
+            "should have 4 menuitemradio"
+        );
+        assert_eq!(
+            html.matches("aria-checked=\"true\"").count(),
+            1,
+            "should have 1 checked"
+        );
     }
 }
