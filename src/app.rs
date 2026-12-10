@@ -1,9 +1,14 @@
 //! Frontend components — pure view layer.
 //! Receives ready state and renders. No network, no timer, no browser APIs.
 //! Compiles with both `ssr` and `hydrate` features.
+//! No inline `style` attributes: sizes go in SVG attributes and shades in classes, so the CSP can forbid inline styles.
 
-use crate::panel::{PanelState, format_percent, status_line};
+use crate::panel::{
+    CpuHistory, PanelState, format_number, format_percent, heat_level, memory_free_percent,
+    status_line, summary, uptime_text,
+};
 use crate::theme::Theme;
+use crate::types::HealthResponse;
 #[cfg(feature = "ssr")]
 use leptos::config::LeptosOptions;
 #[cfg(feature = "ssr")]
@@ -18,15 +23,14 @@ pub fn App() -> impl IntoView {
     let state = RwSignal::new(PanelState::Loading);
     let now_seconds = RwSignal::new(0i64);
     let paused = RwSignal::new(false);
-    #[cfg(feature = "hydrate")]
-    let history = RwSignal::new(crate::panel::CpuHistory::default());
+    let history = RwSignal::new(CpuHistory::default());
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| crate::poll::start_polling(state, now_seconds, paused, history));
 
     view! {
-        <svg width="0" height="0" style="position:absolute" aria-hidden="true" inner_html=ICON_SPRITE></svg>
-        <PanelView state=state now_seconds=now_seconds paused=paused />
+        <svg class="sprite" width="0" height="0" aria-hidden="true" inner_html=ICON_SPRITE></svg>
+        <PanelView state=state now_seconds=now_seconds paused=paused history=history />
     }
 }
 
@@ -49,17 +53,6 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
             </body>
         </html>
     }
-}
-
-/// A reading for a single metric (CPU or Memory).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Reading {
-    /// Initial load, no value yet
-    Loading,
-    /// Got a value
-    Value(f32),
-    /// Had a value, now it's gone (error)
-    Missing,
 }
 
 /// One icon from the sprite, drawn in the current text color.
@@ -155,47 +148,263 @@ pub fn ThemeMenu() -> impl IntoView {
     }
 }
 
-/// A single metric card — CPU or Memory.
+/// Minutes in the heat map: one square per minute of the last hour.
+const HEAT_MINUTES: usize = 60;
+
+/// A horizontal bar drawn as SVG, so its width needs no inline style.
 #[component]
-pub fn MetricCard(
-    /// Card title, e.g. "CPU"
+fn Bar(
+    /// 0 to 100; values out of range are clamped
     #[prop(into)]
-    label: &'static str,
-    /// Card subtitle, e.g. "uso do processador"
-    #[prop(into)]
-    sublabel: &'static str,
-    /// Current reading for this metric
-    reading: Reading,
+    percent: Signal<f32>,
+    /// "fill-cpu" or "fill-load"
+    fill: &'static str,
 ) -> impl IntoView {
     view! {
-        <article class="card" aria-label=format!("{} {}", label, sublabel)>
-            <header class="card-header">
-                <h2 class="card-label">{label}</h2>
-                <p class="card-sublabel">{sublabel}</p>
-            </header>
-            <div class="card-body">
-                <div class="metric-value">
-                    {match reading {
-                        Reading::Loading => view! { <div class="skeleton" aria-hidden="true"></div> }.into_any(),
-                        Reading::Value(v) => view! { <span>{format_percent(v)}</span> }.into_any(),
-                        Reading::Missing => view! { <span>"—"</span> }.into_any(),
-                    }}
+        <svg class=format!("bar {fill}") viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+            <rect height="8" width=move || format!("{:.1}", percent.get().clamp(0.0, 100.0)) />
+        </svg>
+    }
+}
+
+/// A labeled bar with its value, as in the cores and load cards.
+#[component]
+fn BarRow(
+    #[prop(into)] label: String,
+    #[prop(into)] percent: Signal<f32>,
+    fill: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class="barrow">
+            <span>{label}</span>
+            <Bar percent=percent fill=fill />
+            <span class="num">{move || format_percent(percent.get())}</span>
+        </div>
+    }
+}
+
+/// Card title row: icon, title and a short hint on the right.
+#[component]
+fn CardHead(icon: &'static str, title: &'static str, hint: &'static str) -> impl IntoView {
+    view! {
+        <div class="card-head">
+            <Icon name=icon />
+            <h2 class="label">{title}</h2>
+            <span class="hint">{hint}</span>
+        </div>
+    }
+}
+
+/// CPU now, its trend, peak and average, and the 5-minute chart with the 80% line.
+#[component]
+fn CpuCard(
+    #[prop(into)] health: Signal<HealthResponse>,
+    #[prop(into)] history: Signal<CpuHistory>,
+) -> impl IntoView {
+    let paths = Memo::new(move |_| history.with(CpuHistory::chart_paths));
+    let trend = move || history.with(CpuHistory::trend);
+    let title = move || {
+        let now = health.with(|h| h.cpu_percent);
+        history.with(|h| match (h.low(), h.peak()) {
+            (Some(low), Some(peak)) => format!(
+                "Uso de CPU nos últimos 5 minutos: agora {}, entre {} e {}",
+                format_percent(now),
+                format_percent(low),
+                format_percent(peak)
+            ),
+            _ => "Uso de CPU nos últimos 5 minutos".to_string(),
+        })
+    };
+
+    view! {
+        <article class="card cpu">
+            <CardHead icon="cpu" title="CPU" hint="últimos 5 minutos" />
+            <div class="big num needs-data">{move || format_number(health.with(|h| h.cpu_percent))}<small>"%"</small></div>
+            <div class="skel skel-big"></div>
+            <div class="cpu-line needs-data">
+                <span class="trend">
+                    <svg class="icon" aria-hidden="true"><use href=move || format!("#i-{}", trend().icon()) /></svg>
+                    <span>{move || trend().text()}</span>
+                </span>
+                <span>"pico "<b class="num">{move || history.with(CpuHistory::peak).map(format_percent).unwrap_or_default()}</b></span>
+                <span>"média "<b class="num">{move || history.with(CpuHistory::average).map(format_percent).unwrap_or_default()}</b></span>
+            </div>
+            <div class="chart">
+                <div class="y-labels" aria-hidden="true">
+                    <span class="y100">"100%"</span>
+                    <span class="y80">"80%"</span>
+                    <span class="y50">"50%"</span>
+                    <span class="y0">"0%"</span>
                 </div>
-                {match reading {
-                    Reading::Value(v) => view! {
-                        <div
-                            class="progress-bar"
-                            role="progressbar"
-                            aria-valuenow=v
-                            aria-valuemin="0"
-                            aria-valuemax="100"
-                            aria-label=format!("{} uso", label.to_lowercase())
-                        >
-                            <div class="progress-fill" style=format!("width: {}%;", v.clamp(0.0, 100.0))></div>
-                        </div>
-                    }.into_any(),
-                    _ => ().into_any(),
+                <div class="plot">
+                    <svg viewBox="0 0 600 200" preserveAspectRatio="none" role="img" aria-labelledby="cpu-title">
+                        <title id="cpu-title">{title}</title>
+                        <defs>
+                            <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0" stop-color="var(--cpu)" stop-opacity=".34" />
+                                <stop offset="1" stop-color="var(--cpu)" stop-opacity="0" />
+                            </linearGradient>
+                        </defs>
+                        <line class="gridline" x1="0" y1="0" x2="600" y2="0" />
+                        <line class="gridline" x1="0" y1="100" x2="600" y2="100" />
+                        <line class="gridline" x1="0" y1="200" x2="600" y2="200" />
+                        // the 80% line: 200 - 80% of 200
+                        <line class="limit" x1="0" y1="40" x2="600" y2="40" />
+                        <path class="needs-data" fill="url(#fill)" d=move || paths.get().1 />
+                        <path class="line needs-data" d=move || paths.get().0 />
+                    </svg>
+                </div>
+            </div>
+            <div class="x-labels" aria-hidden="true"><span>"5 min atrás"</span><span>"agora"</span></div>
+        </article>
+    }
+}
+
+/// Memory in use as a ring, and used, cache and free as a stacked bar with a legend.
+#[component]
+fn MemoryCard(#[prop(into)] health: Signal<HealthResponse>) -> impl IntoView {
+    let used = move || health.with(|h| h.memory_percent.clamp(0.0, 100.0));
+    let cache = move || health.with(|h| h.memory_cache_percent.clamp(0.0, 100.0));
+    let free = move || health.with(memory_free_percent);
+
+    view! {
+        <article class="card memory">
+            <CardHead icon="memory-stick" title="Memória" hint="em % do total" />
+            <div class="ring">
+                <svg viewBox="0 0 120 120" aria-hidden="true">
+                    <circle class="track" cx="60" cy="60" r="50" stroke-width="11" pathLength="100" />
+                    <circle class="arc needs-data" cx="60" cy="60" r="50" stroke-width="11" pathLength="100"
+                        stroke-dasharray=move || format!("{:.1} 100", used()) />
+                </svg>
+                <div class="ring-text">
+                    <div class="v num needs-data">{move || format_number(used())}<small>"%"</small></div>
+                    <div class="sub">"em uso"</div>
+                </div>
+            </div>
+            <svg class="stack needs-data" viewBox="0 0 100 10" preserveAspectRatio="none" role="img"
+                aria-label=move || format!(
+                    "Memória: {} em uso, {} em cache, o resto livre",
+                    format_percent(used()),
+                    format_percent(cache())
+                )>
+                <rect class="used" height="10" width=move || format!("{:.1}", used()) />
+                <rect class="cache" height="10" x=move || format!("{:.1}", used())
+                    width=move || format!("{:.1}", cache().min(100.0 - used())) />
+            </svg>
+            <div class="legend needs-data">
+                <span><span><i class="sw-used"></i>"em uso"</span><b class="num">{move || format_percent(used())}</b></span>
+                <span><span><i class="sw-cache"></i>"cache"</span><b class="num">{move || format_percent(cache())}</b></span>
+                <span><span><i class="sw-free"></i>"livre"</span><b class="num">{move || format_percent(free())}</b></span>
+            </div>
+        </article>
+    }
+}
+
+/// One bar per core, and the CPU the cloud took (steal).
+#[component]
+fn CoresCard(#[prop(into)] health: Signal<HealthResponse>) -> impl IntoView {
+    view! {
+        <article class="card">
+            <CardHead icon="layers" title="Por núcleo" hint="agora" />
+            <div class="bars needs-data">
+                {move || {
+                    health
+                        .with(|h| h.cpu_cores_percent.clone())
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, core)| view! { <BarRow label=format!("Núcleo {}", i + 1) percent=core fill="fill-cpu" /> })
+                        .collect_view()
                 }}
+            </div>
+            <div class="card-foot needs-data">
+                <span>"Usada pela nuvem"</span>
+                <b class="num">{move || format_percent(health.with(|h| h.cpu_steal_percent))}</b>
+            </div>
+        </article>
+    }
+}
+
+/// Load average for 1, 5 and 15 minutes, as % of the cores. It can pass 100%; the bar stops there.
+#[component]
+fn LoadCard(#[prop(into)] health: Signal<HealthResponse>) -> impl IntoView {
+    let m1 = Signal::derive(move || health.with(|h| h.load_percent.m1));
+    let m5 = Signal::derive(move || health.with(|h| h.load_percent.m5));
+    let m15 = Signal::derive(move || health.with(|h| h.load_percent.m15));
+
+    view! {
+        <article class="card">
+            <CardHead icon="gauge" title="Carga média" hint="em % dos núcleos" />
+            <div class="bars needs-data">
+                <BarRow label="1 min" percent=m1 fill="fill-load" />
+                <BarRow label="5 min" percent=m5 fill="fill-load" />
+                <BarRow label="15 min" percent=m15 fill="fill-load" />
+            </div>
+        </article>
+    }
+}
+
+/// Disk use as a small ring, and how long the server has been up, in whole days.
+#[component]
+fn DiskCard(#[prop(into)] health: Signal<HealthResponse>) -> impl IntoView {
+    let disk = move || health.with(|h| h.disk_percent.clamp(0.0, 100.0));
+
+    view! {
+        <article class="card">
+            <CardHead icon="hard-drive" title="Disco" hint="em % do total" />
+            <div class="disk-row needs-data">
+                <svg class="mini-ring" viewBox="0 0 120 120" aria-hidden="true">
+                    <circle class="track" cx="60" cy="60" r="48" stroke-width="15" pathLength="100" />
+                    <circle class="arc" cx="60" cy="60" r="48" stroke-width="15" pathLength="100"
+                        stroke-dasharray=move || format!("{:.1} 100", disk()) />
+                </svg>
+                <div>
+                    <div class="mid num">{move || format_number(disk())}<small>"%"</small></div>
+                    <div class="sub">"usado"</div>
+                </div>
+            </div>
+            <div class="card-foot needs-data">
+                <span class="foot-label"><Icon name="clock" />"Ligado há"</span>
+                <b class="num">{move || uptime_text(health.with(|h| h.uptime_days))}</b>
+            </div>
+        </article>
+    }
+}
+
+/// The CPU average of each minute in the last hour, from the server. Missing minutes show as empty squares.
+#[component]
+fn HeatCard(#[prop(into)] health: Signal<HealthResponse>) -> impl IntoView {
+    let cells = move || {
+        health.with(|h| {
+            let start = h.cpu_minutes.len().saturating_sub(HEAT_MINUTES);
+            let minutes = &h.cpu_minutes[start..];
+            let missing = HEAT_MINUTES - minutes.len();
+            let empty = (0..missing).map(|slot| {
+                view! { <span class="none" title=format!("{} min atrás: sem leitura", HEAT_MINUTES - slot)></span> }
+                    .into_any()
+            });
+            let filled = minutes.iter().enumerate().map(|(i, cpu)| {
+                let minutes_ago = HEAT_MINUTES - missing - i;
+                view! {
+                    <span class=format!("h{}", heat_level(*cpu))
+                        title=format!("{minutes_ago} min atrás: {}", format_percent(*cpu))></span>
+                }
+                .into_any()
+            });
+            empty.chain(filled).collect_view()
+        })
+    };
+
+    view! {
+        <article class="card heat">
+            <CardHead icon="activity" title="CPU na última hora" hint="um quadrado por minuto" />
+            <div class="heatgrid needs-data" role="img"
+                aria-label="Mapa de calor do uso de CPU, um quadrado por minuto na última hora">
+                {cells}
+            </div>
+            <div class="heatscale">
+                <span class="from">"60 min atrás"</span>
+                <span class="scale">"0%"<span class="ramp"></span>"100%"</span>
+                <span>"agora"</span>
             </div>
         </article>
     }
@@ -213,25 +422,21 @@ pub fn PanelView(
     /// True while the person paused the updates
     #[prop(optional)]
     paused: RwSignal<bool>,
+    /// CPU readings since the page opened
+    #[prop(optional)]
+    history: RwSignal<CpuHistory>,
 ) -> impl IntoView {
-    // Extract readings for both metrics
-    let readings = move || match state.get() {
-        PanelState::Loading => (Reading::Loading, Reading::Loading),
-        PanelState::Ready(v) | PanelState::Stale(v) => (
-            Reading::Value(v.health.cpu_percent),
-            Reading::Value(v.health.memory_percent),
-        ),
-        PanelState::Unavailable => (Reading::Missing, Reading::Missing),
-    };
-
-    // Single error banner for the whole page (not per card)
-    let has_error =
-        Memo::new(move |_| matches!(state.get(), PanelState::Stale(_) | PanelState::Unavailable));
-
     let status = move || status_line(&state.get(), paused.get(), now_seconds.get());
+    let page_summary = move || history.with(|h| summary(&state.get(), h));
+    // With no reading yet, the cards keep their place and show placeholders.
+    let has_data = move || matches!(state.get(), PanelState::Ready(_) | PanelState::Stale(_));
+    let health = Memo::new(move |_| match state.get() {
+        PanelState::Ready(view) | PanelState::Stale(view) => view.health,
+        PanelState::Loading | PanelState::Unavailable => HealthResponse::default(),
+    });
 
     view! {
-        <main class="page">
+        <main class=move || if has_data() { "page" } else { "page is-loading" }>
             <header class="top">
                 <h1 class="brand"><Icon name="activity" />"Server Pulse"</h1>
                 <div class=move || status().class id="status">
@@ -247,27 +452,20 @@ pub fn PanelView(
                 </button>
                 <ThemeMenu />
             </header>
-            <section class="metric-grid" aria-label="Métricas do sistema">
-                {move || {
-                    let (cpu, memory) = readings();
-                    view! {
-                        <MetricCard label="CPU" sublabel="uso do processador" reading=cpu />
-                        <MetricCard label="Memória" sublabel="uso da RAM" reading=memory />
-                    }
-                }}
+
+            <p class=move || format!("summary {}", page_summary().kind()) role="status">
+                <svg class="icon" aria-hidden="true"><use href=move || format!("#i-{}", page_summary().icon()) /></svg>
+                <span><b>{move || page_summary().title()}</b>" "{move || page_summary().detail()}</span>
+            </p>
+
+            <section class="board" aria-label="Uso do servidor">
+                <CpuCard health=health history=history />
+                <MemoryCard health=health />
+                <CoresCard health=health />
+                <LoadCard health=health />
+                <DiskCard health=health />
+                <HeatCard health=health />
             </section>
-            {move || {
-                has_error.get().then(|| {
-                    view! {
-                        <div class="error-banner" role="alert">
-                            "Não foi possível atualizar as métricas"
-                        </div>
-                    }
-                })
-            }}
-            <footer class="footer">
-                <p>"Atualizado a cada 5 s"</p>
-            </footer>
         </main>
     }
 }
@@ -275,8 +473,8 @@ pub fn PanelView(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::panel::{HealthView, PanelState};
-    use crate::types::HealthResponse;
+    use crate::panel::HealthView;
+    use crate::types::LoadPercent;
     use leptos::prelude::{IntoView, Owner};
 
     fn render_component<F, T>(f: F) -> String
@@ -291,246 +489,119 @@ mod tests {
         })
     }
 
+    /// A made-up reading, with every field set.
+    fn reading() -> HealthView {
+        HealthView {
+            health: HealthResponse {
+                cpu_percent: 3.46,
+                memory_percent: 45.2,
+                memory_cache_percent: 30.0,
+                cpu_cores_percent: vec![10.0, 20.0],
+                cpu_steal_percent: 0.6,
+                disk_percent: 47.0,
+                load_percent: LoadPercent {
+                    m1: 12.5,
+                    m5: 140.0,
+                    m15: 9.0,
+                },
+                uptime_days: 3,
+                cpu_minutes: vec![20.0, 55.5],
+            },
+            fetched_at: 1000,
+        }
+    }
+
+    fn history(samples: &[f32]) -> RwSignal<CpuHistory> {
+        let mut history = CpuHistory::default();
+        for cpu in samples {
+            history.push(*cpu);
+        }
+        RwSignal::new(history)
+    }
+
+    fn render(state: PanelState, samples: &[f32]) -> String {
+        // why: signals live in the test Owner's arena, so the history is made inside it
+        render_component(|| {
+            let history = history(samples);
+            view! { <PanelView state=state now_seconds=1004 history=history /> }
+        })
+    }
+
     #[test]
     fn test_loading_state() {
-        let html = render_component(|| {
-            view! {
-                <PanelView
-                    state=PanelState::Loading
-                    now_seconds=1000
-                />
-            }
-        });
-
-        // Both cards show skeleton (count = 2)
-        assert_eq!(
-            html.matches("class=\"skeleton\"").count(),
-            2,
-            "should contain 2 skeletons"
-        );
-
-        // No progress bar fill (no value)
+        let html = render(PanelState::Loading, &[]);
         assert!(
-            !html.contains("progress-fill"),
-            "should not contain progress-fill when loading"
+            html.contains("page is-loading"),
+            "cards wait as placeholders"
         );
-
-        // No alert banner
-        assert!(
-            !html.contains("role=\"alert\""),
-            "should not contain alert when loading"
-        );
-
-        // No "· há"
-        assert!(
-            !html.contains("· há"),
-            "should not contain elapsed when loading"
-        );
-
-        // Footer present
-        assert!(
-            html.contains("Atualizado a cada 5 s"),
-            "should contain footer"
-        );
+        assert!(html.contains("Conectando ao servidor."));
+        assert!(html.contains("Conectando…"));
+        assert!(html.contains("role=\"status\""));
+        assert!(!html.contains("· há"), "no age without a reading");
     }
 
     #[test]
     fn test_ready_state() {
-        let html = render_component(|| {
-            let health = HealthView {
-                health: HealthResponse {
-                    cpu_percent: 3.46,
-                    memory_percent: 45.2,
-                    ..Default::default()
-                },
-                fetched_at: 1000,
-            };
-            view! {
-                <PanelView
-                    state=PanelState::Ready(health)
-                    now_seconds=1004
-                />
-            }
-        });
+        let html = render(PanelState::Ready(reading()), &[3.46]);
+        assert!(!html.contains("is-loading"));
+        assert!(html.contains("Tudo tranquilo."));
+        assert!(html.contains("summary ok"));
+        assert!(html.contains("Ao vivo"));
+        assert!(html.contains("· há 4 s"));
+        // CPU, memory and its legend
+        assert!(html.contains(">3,5<"), "big CPU number");
+        assert!(html.contains("45,2%"));
+        assert!(html.contains("stroke-dasharray=\"45.2 100\""));
+        assert!(html.contains("24,8%"), "free memory: 100 - 45.2 - 30");
+        // cores, steal and load, whose bar stops at 100
+        assert!(html.contains("Núcleo 2"));
+        assert!(html.contains("Usada pela nuvem"));
+        assert!(html.contains("0,6%"));
+        assert!(html.contains("140,0%"));
+        assert!(html.contains("width=\"100.0\""));
+        // disk and uptime in whole days
+        assert!(html.contains(">47,0<"));
+        assert!(html.contains("mais de 3 dias"));
+        // heat map: 58 empty minutes, then 20% and 55.5%
+        assert_eq!(html.matches("class=\"none\"").count(), 58);
+        assert!(html.contains("class=\"h2\""));
+        assert!(html.contains("class=\"h6\""));
+        assert!(html.contains("1 min atrás: 55,5%"));
+    }
 
-        // Formatted percentages with comma
-        assert!(html.contains("3,5%"), "should contain 3,5% for CPU");
-        assert!(html.contains("45,2%"), "should contain 45,2% for Memory");
+    #[test]
+    fn test_no_inline_styles() {
+        // why: the CSP forbids inline styles; sizes go in SVG attributes and shades in classes
+        let html = render(PanelState::Ready(reading()), &[3.46, 50.0]);
+        assert!(!html.contains("style="), "found an inline style");
+    }
 
-        // Top bar
-        assert!(html.contains("Ao vivo"), "should contain Ao vivo");
-        assert!(
-            html.contains("aria-pressed=\"false\""),
-            "should contain aria-pressed=false"
-        );
-        assert!(html.contains("#i-pause"), "should contain pause icon");
-
-        // Progress bar with width
-        assert!(
-            html.contains("width: 3.46%"),
-            "should contain progress width for CPU"
-        );
-        assert!(
-            html.contains("width: 45.2%"),
-            "should contain progress width for Memory"
-        );
-
-        // ARIA attributes on progressbar
-        assert!(
-            html.contains("role=\"progressbar\""),
-            "should contain progressbar role"
-        );
-        assert!(
-            html.contains("aria-valuenow=\"3.46\""),
-            "should contain aria-valuenow for CPU"
-        );
-        assert!(
-            html.contains("aria-valuenow=\"45.2\""),
-            "should contain aria-valuenow for Memory"
-        );
-        assert!(
-            html.contains("aria-valuemin=\"0\""),
-            "should contain aria-valuemin"
-        );
-        assert!(
-            html.contains("aria-valuemax=\"100\""),
-            "should contain aria-valuemax"
-        );
-        assert!(
-            html.contains("aria-label=\"cpu uso\""),
-            "should contain aria-label for CPU"
-        );
-        assert!(
-            html.contains("aria-label=\"memória uso\""),
-            "should contain aria-label for Memory"
-        );
-
-        // No alert banner (single one for the page)
-        assert_eq!(
-            html.matches("role=\"alert\"").count(),
-            0,
-            "should not contain alert when ready"
-        );
-
-        // No skeleton
-        assert!(
-            !html.contains("skeleton"),
-            "should not contain skeleton when ready"
-        );
-
-        // Footer present
-        assert!(
-            html.contains("Atualizado a cada 5 s"),
-            "should contain footer"
-        );
+    #[test]
+    fn test_cpu_high_state() {
+        let html = render(PanelState::Ready(reading()), &[90.0; 8]);
+        assert!(html.contains("summary warn"));
+        assert!(html.contains("CPU alta."));
+        assert!(html.contains("Acima de 80% em 40 dos últimos 60 segundos."));
     }
 
     #[test]
     fn test_stale_state() {
-        let html = render_component(|| {
-            let health = HealthView {
-                health: HealthResponse {
-                    cpu_percent: 10.0,
-                    memory_percent: 20.0,
-                    ..Default::default()
-                },
-                fetched_at: 500,
-            };
-            view! {
-                <PanelView
-                    state=PanelState::Stale(health)
-                    now_seconds=1500
-                />
-            }
-        });
-
-        // Shows values (same as ready)
-        assert!(html.contains("10,0%"), "should contain 10,0% for CPU");
-        assert!(html.contains("20,0%"), "should contain 20,0% for Memory");
-
-        // Top bar
-        assert!(html.contains("Sem conexão"), "should contain Sem conexão");
-        assert!(
-            html.matches("· há 1000 s").count() == 1,
-            "should contain elapsed 1000s once"
-        );
-
-        // Alert banner present (single one for the page)
-        assert_eq!(
-            html.matches("role=\"alert\"").count(),
-            1,
-            "should contain exactly 1 alert when stale"
-        );
-        assert!(
-            html.contains("Não foi possível atualizar as métricas"),
-            "should contain error message"
-        );
-
-        // Progress bars present
-        assert!(
-            html.contains("width: 10%"),
-            "should contain progress width for CPU"
-        );
-        assert!(
-            html.contains("width: 20%"),
-            "should contain progress width for Memory"
-        );
-
-        // Footer present
-        assert!(
-            html.contains("Atualizado a cada 5 s"),
-            "should contain footer"
-        );
+        let html = render(PanelState::Stale(reading()), &[3.46]);
+        assert!(html.contains("summary bad"));
+        assert!(html.contains("Sem conexão com o servidor."));
+        assert!(html.contains("Mostrando os últimos valores recebidos."));
+        assert!(html.contains("status is-stale"));
+        assert!(html.contains("· há 4 s"));
+        assert!(html.contains("45,2%"), "keeps the last values");
     }
 
     #[test]
     fn test_unavailable_state() {
-        let html = render_component(|| {
-            view! {
-                <PanelView
-                    state=PanelState::Unavailable
-                    now_seconds=1000
-                />
-            }
-        });
-
-        // Shows "—" instead of numbers (count = 2, one per card)
-        assert_eq!(html.matches(">—<").count(), 2, "should contain 2 em dashes");
-
-        // No progress bar fill
-        assert!(
-            !html.contains("width: "),
-            "should not contain progress width when unavailable"
-        );
-
-        // Alert banner present (single one for the page)
-        assert_eq!(
-            html.matches("role=\"alert\"").count(),
-            1,
-            "should contain exactly 1 alert when unavailable"
-        );
-        assert!(
-            html.contains("Não foi possível atualizar as métricas"),
-            "should contain error message"
-        );
-
-        // No "· há"
-        assert!(
-            !html.contains("· há"),
-            "should not contain elapsed when unavailable"
-        );
-
-        // Footer present
-        assert!(
-            html.contains("Atualizado a cada 5 s"),
-            "should contain footer"
-        );
-    }
-
-    #[test]
-    fn test_sprite_has_all_icons() {
-        assert_eq!(ICON_SPRITE.matches("<symbol").count(), 30);
-        assert!(ICON_SPRITE.contains("id=\"i-check\""));
+        let html = render(PanelState::Unavailable, &[]);
+        assert!(html.contains("page is-loading"));
+        assert!(html.contains("Sem conexão com o servidor."));
+        assert!(html.contains("Tentando de novo."));
+        assert!(!html.contains("· há"));
     }
 
     #[test]
@@ -538,35 +609,18 @@ mod tests {
         let html = render_component(|| {
             view! { <ThemeMenu /> }
         });
+        assert!(html.contains("id=\"theme-btn\""));
+        assert!(html.contains("aria-expanded=\"false\""));
+        assert!(html.contains("role=\"menu\""));
+        assert!(html.contains("Alto contraste"));
+        assert!(html.contains("#i-monitor"));
+        assert_eq!(html.matches("role=\"menuitemradio\"").count(), 4);
+        assert_eq!(html.matches("aria-checked=\"true\"").count(), 1);
+    }
 
-        // Button
-        assert!(
-            html.contains("id=\"theme-btn\""),
-            "should contain theme-btn"
-        );
-        assert!(
-            html.contains("aria-expanded=\"false\""),
-            "should have aria-expanded=false"
-        );
-
-        // Menu
-        assert!(html.contains("role=\"menu\""), "should contain role=menu");
-        assert!(
-            html.contains("Alto contraste"),
-            "should contain Alto contraste"
-        );
-        assert!(html.contains("#i-monitor"), "should contain monitor icon");
-
-        // 4 menuitemradio, 1 checked
-        assert_eq!(
-            html.matches("role=\"menuitemradio\"").count(),
-            4,
-            "should have 4 menuitemradio"
-        );
-        assert_eq!(
-            html.matches("aria-checked=\"true\"").count(),
-            1,
-            "should have 1 checked"
-        );
+    #[test]
+    fn test_sprite_has_all_icons() {
+        assert_eq!(ICON_SPRITE.matches("<symbol").count(), 30);
+        assert!(ICON_SPRITE.contains("id=\"i-check\""));
     }
 }

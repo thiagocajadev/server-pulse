@@ -56,6 +56,7 @@ body {
 .page { max-width: 1160px; margin: 0 auto; padding: 24px 16px 40px; }
 .num { font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 .icon { width: 16px; height: 16px; flex: none; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 
 /* top bar */
 .top { display: flex; align-items: center; gap: 8px; }
@@ -109,6 +110,10 @@ body {
 .line { fill: none; stroke: var(--cpu); stroke-width: 2.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
 .y-labels { position: absolute; inset: 0 auto 0 0; width: 36px; pointer-events: none; font-size: 11.5px; color: var(--ink-3); }
 .y-labels span { position: absolute; left: 0; transform: translateY(-50%); }
+.y-labels .y100 { top: 0; }
+.y-labels .y80 { top: 20%; }
+.y-labels .y50 { top: 50%; }
+.y-labels .y0 { top: 100%; }
 .plot { position: absolute; inset: 0 0 0 40px; }
 .x-labels { display: flex; justify-content: space-between; margin: 8px 0 0 40px; font-size: 11.5px; color: var(--ink-3); }
 
@@ -116,38 +121,54 @@ body {
 .ring { position: relative; width: min(100%, 176px); aspect-ratio: 1; margin: 12px auto 14px; }
 .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
 .ring .track { fill: none; stroke: var(--track); }
-.ring .arc { fill: none; stroke-linecap: round; transition: stroke-dasharray .8s cubic-bezier(.3,.7,.2,1); }
+.ring .arc { fill: none; stroke: var(--mem); stroke-linecap: round; transition: stroke-dasharray .8s cubic-bezier(.3,.7,.2,1); }
 .ring-text { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
 .ring-text .v { font: 700 38px/1.02 var(--font-display); }
-.stack { display: flex; height: 10px; border-radius: 6px; overflow: hidden; background: var(--track); margin-top: auto; gap: 2px; }
-.stack span { display: block; height: 100%; }
+/* bars are SVG with the size in attributes: no inline style, so the CSP can forbid them */
+.stack { display: block; width: 100%; height: 10px; border-radius: 6px; overflow: hidden; background: var(--track); margin-top: auto; }
+.stack .used { fill: var(--mem); }
+.stack .cache { fill: var(--mem-soft); }
 .legend { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 6px; margin-top: 10px; font-size: 12.5px; color: var(--ink-2); }
 .legend > span { display: flex; flex-direction: column; gap: 2px; }
 .legend > span > span { display: flex; align-items: center; }
 .legend b { color: var(--ink); font-weight: 700; }
 .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+.sw-used { background: var(--mem); }
+.sw-cache { background: var(--mem-soft); }
+.sw-free { background: var(--track); outline: 1px solid var(--border); }
 
 .bars { display: grid; gap: 12px; margin-top: 16px; }
 .barrow { display: grid; grid-template-columns: 70px 1fr 56px; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-2); }
 .barrow .num { color: var(--ink); text-align: right; font-weight: 700; }
-.bar { height: 8px; border-radius: 5px; background: var(--track); overflow: hidden; }
-.bar span { display: block; height: 100%; border-radius: 5px; transition: width .6s ease; }
+.bar { display: block; width: 100%; height: 8px; border-radius: 5px; background: var(--track); overflow: hidden; }
+.fill-cpu rect { fill: var(--cpu); }
+.fill-load rect { fill: var(--load); }
 .card-foot { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 13px; color: var(--ink-2); display: flex; justify-content: space-between; gap: 8px; }
 .card-foot b { color: var(--ink); font-weight: 700; }
+.foot-label { display: flex; align-items: center; gap: 8px; }
+.foot-label .icon { color: var(--ink-2); }
 
 .disk-row { display: flex; align-items: center; gap: 16px; margin-top: 14px; }
 .mini-ring { width: 72px; height: 72px; flex: none; transform: rotate(-90deg); }
+.mini-ring circle { fill: none; }
+.mini-ring .track { stroke: var(--track); }
+.mini-ring .arc { stroke: var(--mem); stroke-linecap: round; }
 
 .heat { grid-column: 1 / -1; }
 .heatgrid { display: grid; grid-template-columns: repeat(60, 1fr); gap: 3px; margin-top: 14px; }
-.heatgrid span { aspect-ratio: 1; border-radius: 3px; background: color-mix(in oklch, var(--cpu) var(--p), var(--track)); }
+.heatgrid span { aspect-ratio: 1; border-radius: 3px; background: color-mix(in oklch, var(--cpu) var(--p, 0%), var(--track)); }
+.heatgrid .h0 { --p: 0%; } .heatgrid .h1 { --p: 10%; } .heatgrid .h2 { --p: 20%; } .heatgrid .h3 { --p: 30%; } .heatgrid .h4 { --p: 40%; } .heatgrid .h5 { --p: 50%; } .heatgrid .h6 { --p: 60%; } .heatgrid .h7 { --p: 70%; } .heatgrid .h8 { --p: 80%; } .heatgrid .h9 { --p: 90%; } .heatgrid .h10 { --p: 100%; }
+.heatgrid .none { background: none; box-shadow: inset 0 0 0 1px var(--track); }
 .heatscale { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 11.5px; color: var(--ink-3); }
+.heatscale .scale { display: flex; align-items: center; }
 .heatscale .ramp { flex: 0 0 110px; height: 6px; border-radius: 4px; background: linear-gradient(90deg, var(--track), var(--cpu)); margin: 0 8px; }
 
+/* .is-loading sits on <main>: Leptos renders inside <body> and does not own it */
 .skel { display: none; border-radius: 10px; background: var(--track); }
-body.is-loading .skel { display: block; animation: pulse 1.4s ease-in-out infinite; }
-body.is-loading .needs-data { visibility: hidden; }
-body.is-loading .big.needs-data { display: none; }
+.skel-big { width: 150px; height: 58px; margin-top: 10px; }
+.is-loading .skel { display: block; animation: pulse 1.4s ease-in-out infinite; }
+.is-loading .needs-data { visibility: hidden; }
+.is-loading .big.needs-data { display: none; }
 @keyframes pulse { 50% { opacity: .55; } }
 
 .dialog { margin: auto; max-height: calc(100vh - 32px); overflow: auto; border: 1px solid var(--border); border-radius: 16px; padding: 0; width: min(520px, calc(100vw - 32px)); background: var(--s3); color: var(--ink); box-shadow: var(--shadow-pop); }
