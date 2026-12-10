@@ -34,7 +34,12 @@ async fn fetch_outcome() -> ApiOutcome {
 
 /// Start polling the API every 5 seconds and update the panel state.
 /// Also updates `now_seconds` every 1 second for the elapsed display.
-pub fn start_polling(state: RwSignal<PanelState>, now_seconds: RwSignal<i64>) {
+/// Skips requests while the panel is paused or the tab is hidden.
+pub fn start_polling(
+    state: RwSignal<PanelState>,
+    now_seconds: RwSignal<i64>,
+    paused: RwSignal<bool>,
+) {
     // Number of the last request sent and of the last response applied.
     let sent_counter = StoredValue::new(0u32);
     let applied_counter = StoredValue::new(0u32);
@@ -61,12 +66,30 @@ pub fn start_polling(state: RwSignal<PanelState>, now_seconds: RwSignal<i64>) {
         });
     };
 
-    // First call right away, then every 5 seconds.
-    poll_once();
-    set_interval(poll_once, Duration::from_secs(5));
+    // Skip the request while paused or while nobody is looking at the tab.
+    let poll_if_watched = move || {
+        if paused.get_untracked() || document().hidden() {
+            return;
+        }
+        poll_once();
+    };
 
-    // Keep "atualizado há X s" ticking once per second.
+    // Ask right away, and again each time the person resumes.
+    Effect::new(move |_| {
+        if !paused.get() {
+            poll_if_watched();
+        }
+    });
+    set_interval(poll_if_watched, Duration::from_secs(5));
+
+    // Ask as soon as the tab is visible again.
+    let _ = window_event_listener_untyped("visibilitychange", move |_| poll_if_watched());
+
+    // Keep "atualizado há X s" ticking once per second, but freeze when paused.
     let tick = move || {
+        if paused.get_untracked() {
+            return;
+        }
         now_seconds.set(current_seconds());
     };
     set_interval(tick, Duration::from_secs(1));

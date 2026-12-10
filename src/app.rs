@@ -19,7 +19,7 @@ pub fn App() -> impl IntoView {
     let paused = RwSignal::new(false);
 
     #[cfg(feature = "hydrate")]
-    Effect::new(move |_| crate::poll::start_polling(state, now_seconds));
+    Effect::new(move |_| crate::poll::start_polling(state, now_seconds, paused));
 
     view! {
         <svg width="0" height="0" style="position:absolute" aria-hidden="true" inner_html=ICON_SPRITE></svg>
