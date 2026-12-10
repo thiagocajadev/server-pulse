@@ -23,6 +23,7 @@ FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872
 WORKDIR /app
 COPY --from=builder /app/target/release/server-pulse /app/server-pulse
 COPY --from=builder /app/target/site /app/site
+COPY --from=builder /app/licenses /app/licenses
 ENV LEPTOS_OUTPUT_NAME=server-pulse LEPTOS_SITE_ROOT=site LEPTOS_SITE_PKG_DIR=pkg LEPTOS_SITE_ADDR=0.0.0.0:8080 LEPTOS_ENV=PROD
 USER nonroot:nonroot
 EXPOSE 8080
