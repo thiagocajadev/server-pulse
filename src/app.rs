@@ -71,21 +71,69 @@ pub fn Icon(name: &'static str) -> impl IntoView {
 pub fn ThemeMenu() -> impl IntoView {
     let theme = RwSignal::new(Theme::Auto);
     let open = RwSignal::new(false);
+    let button_ref = NodeRef::<leptos::html::Button>::new();
+    // Closes the menu and gives the focus back to the theme button.
+    let close = move || {
+        open.set(false);
+        if let Some(button) = button_ref.get() {
+            let _ = button.focus();
+        }
+    };
 
     // why: the server can't know the saved theme; after hydration, show the one the early script applied
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| theme.set(crate::theme::current()));
 
+    // why: a click anywhere outside the menu closes it, as in any menu
+    #[cfg(feature = "hydrate")]
+    {
+        use leptos::wasm_bindgen::JsCast;
+        let _ = window_event_listener(leptos::ev::click, move |e| {
+            let inside = e
+                .target()
+                .and_then(|target| target.dyn_into::<leptos::web_sys::Element>().ok())
+                .and_then(|element| element.closest(".theme").ok().flatten())
+                .is_some();
+            if !inside {
+                open.set(false);
+            }
+        });
+    }
+
     view! {
-        <div class="theme">
+        <div class="theme" on:keydown=move |e| {
+            if e.key() == "Escape" && open.get_untracked() {
+                e.prevent_default();
+                close();
+            }
+        }>
             <button class="iconbtn" id="theme-btn" type="button"
                 aria-haspopup="menu" aria-controls="theme-menu"
                 aria-expanded=move || open.get().to_string()
                 aria-label="Tema" title="Tema"
-                on:click=move |_| open.update(|o| *o = !*o)>
+                node_ref=button_ref
+                on:click=move |_| {
+                    let opening = !open.get_untracked();
+                    open.set(opening);
+                    if opening {
+                        // why: the menu shows on the next frame; focus the checked theme once it is visible
+                        request_animation_frame(crate::theme::focus_checked_item);
+                    }
+                }>
                 <svg class="icon" aria-hidden="true"><use href=move || format!("#i-{}", theme.get().icon()) /></svg>
             </button>
-            <div class="menu" id="theme-menu" role="menu" aria-label="Tema" hidden=move || !open.get()>
+            <div class="menu" id="theme-menu" role="menu" aria-label="Tema" hidden=move || !open.get()
+                on:keydown=move |e| match e.key().as_str() {
+                    "ArrowDown" => {
+                        e.prevent_default();
+                        crate::theme::move_focus(true);
+                    }
+                    "ArrowUp" => {
+                        e.prevent_default();
+                        crate::theme::move_focus(false);
+                    }
+                    _ => {}
+                }>
                 {Theme::ALL.into_iter().map(|t| view! {
                     <button type="button" role="menuitemradio"
                         aria-checked=move || (theme.get() == t).to_string()
@@ -93,7 +141,7 @@ pub fn ThemeMenu() -> impl IntoView {
                             theme.set(t);
                             #[cfg(feature = "hydrate")]
                             crate::theme::apply(t);
-                            open.set(false);
+                            close();
                         }>
                         <Icon name=t.icon() />
                         {t.label()}

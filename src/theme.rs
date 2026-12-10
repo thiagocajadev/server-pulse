@@ -2,6 +2,10 @@
 
 #[cfg(feature = "hydrate")]
 use leptos::prelude::{document, window};
+#[cfg(feature = "hydrate")]
+use leptos::wasm_bindgen::JsCast;
+#[cfg(feature = "hydrate")]
+use leptos::web_sys::{Element, HtmlElement};
 
 /// Runs in <head> before the first paint, so a saved theme never flashes the wrong colors.
 /// The keys must match Theme::key; a test checks it.
@@ -90,6 +94,50 @@ pub fn apply(theme: Theme) {
         let _ = storage.set_item("theme", theme.key());
     }
 }
+
+/// Puts the keyboard focus on the theme the menu has checked.
+#[cfg(feature = "hydrate")]
+pub fn focus_checked_item() {
+    if let Ok(Some(item)) = document().query_selector("#theme-menu [aria-checked=\"true\"]") {
+        focus(item);
+    }
+}
+
+/// Moves the focus to the next menu item, or to the previous one, wrapping at the ends.
+#[cfg(feature = "hydrate")]
+pub fn move_focus(forward: bool) {
+    let Some(current) = document().active_element() else {
+        return;
+    };
+    let Some(menu) = current.parent_element() else {
+        return;
+    };
+    let next = if forward {
+        current
+            .next_element_sibling()
+            .or_else(|| menu.first_element_child())
+    } else {
+        current
+            .previous_element_sibling()
+            .or_else(|| menu.last_element_child())
+    };
+    if let Some(item) = next {
+        focus(item);
+    }
+}
+
+#[cfg(feature = "hydrate")]
+fn focus(element: Element) {
+    if let Ok(element) = element.dyn_into::<HtmlElement>() {
+        let _ = element.focus();
+    }
+}
+
+// why: the server never runs event handlers, but the view that names them compiles there too
+#[cfg(not(feature = "hydrate"))]
+pub fn focus_checked_item() {}
+#[cfg(not(feature = "hydrate"))]
+pub fn move_focus(_forward: bool) {}
 
 #[cfg(test)]
 mod tests {
