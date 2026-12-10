@@ -13,6 +13,7 @@ ssr = [
     "dep:tokio",
     "dep:leptos_axum",
     "dep:rustix",
+    "dep:tower-http",
     "leptos/ssr",
 ]
 hydrate = [
@@ -30,6 +31,7 @@ axum = { version = "0.8.9", optional = true, features = ["macros"] }
 tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "sync", "time", "fs", "macros", "net"] }
 leptos_axum = { version = "0.8.10", optional = true }
 rustix = { version = "1.1.6", optional = true, features = ["fs"] }
+tower-http = { version = "0.6.11", optional = true, features = ["set-header", "timeout", "limit"] }
 leptos = { version = "0.8.23" }
 serde = { version = "1.0.230", features = ["derive"] }
 

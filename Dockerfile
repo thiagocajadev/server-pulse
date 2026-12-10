@@ -18,15 +18,14 @@ RUN rustup target add wasm32-unknown-unknown
 COPY . .
 RUN cargo leptos build --release --cargo-locked
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+# Distroless: no shell, no package manager, user nonroot (65532). Digest of the multi-arch index.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates && \
-    rm -rf /var/lib/apt/lists/* && \
-    useradd -u 1000 -m appuser
-USER 1000:1000
 COPY --from=builder /app/target/release/server-pulse /app/server-pulse
 COPY --from=builder /app/target/site /app/site
 ENV LEPTOS_OUTPUT_NAME=server-pulse LEPTOS_SITE_ROOT=site LEPTOS_SITE_PKG_DIR=pkg LEPTOS_SITE_ADDR=0.0.0.0:8080 LEPTOS_ENV=PROD
+USER nonroot:nonroot
 EXPOSE 8080
-CMD ["./server-pulse"]
+# No curl in the image: the program checks itself
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/app/server-pulse", "--healthcheck"]
+CMD ["/app/server-pulse"]

@@ -37,6 +37,19 @@ pub fn App() -> impl IntoView {
 /// Full HTML document shell for SSR.
 #[cfg(feature = "ssr")]
 pub fn shell(options: LeptosOptions) -> impl IntoView {
+    // why: the policy names this response's nonce, so it goes out per page, from here
+    let nonce = leptos::nonce::use_nonce();
+    if let (Some(nonce), Some(response)) = (&nonce, use_context::<leptos_axum::ResponseOptions>()) {
+        let policy = crate::security::content_security_policy(&nonce.to_string());
+        if let Ok(policy) = axum::http::HeaderValue::from_str(&policy) {
+            // Report-Only first: the browser reports what it would block, and blocks nothing.
+            response.insert_header(
+                axum::http::header::CONTENT_SECURITY_POLICY_REPORT_ONLY,
+                policy,
+            );
+        }
+    }
+
     view! {
         <!DOCTYPE html>
         <html lang="pt-BR">
@@ -44,7 +57,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
                 <title>"Server Pulse"</title>
-                <script inner_html=crate::theme::EARLY_SCRIPT></script>
+                <script nonce=nonce inner_html=crate::theme::EARLY_SCRIPT></script>
                 <link rel="stylesheet" href="/pkg/server-pulse.css"/>
                 <HydrationScripts options/>
             </head>
