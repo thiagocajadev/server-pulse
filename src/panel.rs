@@ -71,6 +71,58 @@ pub fn elapsed_seconds(fetched_at: i64, now_seconds: i64) -> i64 {
     (now_seconds - fetched_at).max(0)
 }
 
+/// What the top bar says about the connection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusLine {
+    /// "Ao vivo", "Pausado", "Conectando…" or "Sem conexão"
+    pub text: &'static str,
+    /// "status", "status is-paused" or "status is-stale": the CSS colors the dot by it
+    pub class: &'static str,
+    /// Seconds since the last reading, shown as "· há N s"; None when there is no reading
+    pub since: Option<i64>,
+}
+
+pub fn status_line(state: &PanelState, paused: bool, now_seconds: i64) -> StatusLine {
+    // paused wins over any state
+    if paused {
+        match state {
+            PanelState::Ready(v) | PanelState::Stale(v) => StatusLine {
+                text: "Pausado",
+                class: "status is-paused",
+                since: Some(elapsed_seconds(v.fetched_at, now_seconds)),
+            },
+            _ => StatusLine {
+                text: "Pausado",
+                class: "status is-paused",
+                since: None,
+            },
+        }
+    } else {
+        match state {
+            PanelState::Loading => StatusLine {
+                text: "Conectando…",
+                class: "status",
+                since: None,
+            },
+            PanelState::Ready(v) => StatusLine {
+                text: "Ao vivo",
+                class: "status",
+                since: Some(elapsed_seconds(v.fetched_at, now_seconds)),
+            },
+            PanelState::Stale(v) => StatusLine {
+                text: "Sem conexão",
+                class: "status is-stale",
+                since: Some(elapsed_seconds(v.fetched_at, now_seconds)),
+            },
+            PanelState::Unavailable => StatusLine {
+                text: "Sem conexão",
+                class: "status is-stale",
+                since: None,
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::needless_update)] // a resposta ganha campos novos nas próximas microtarefas
 mod tests {
@@ -198,5 +250,69 @@ mod tests {
         assert_eq!(elapsed_seconds(2000, 1000), 0);
         // Same time
         assert_eq!(elapsed_seconds(1000, 1000), 0);
+    }
+
+    #[test]
+    fn test_status_line_follows_state() {
+        // fetched_at = 1000, now = 1030 => elapsed = 30
+        let ready = PanelState::Ready(HealthView {
+            cpu_percent: 10.0,
+            memory_percent: 20.0,
+            fetched_at: 1000,
+        });
+        let stale = PanelState::Stale(HealthView {
+            cpu_percent: 10.0,
+            memory_percent: 20.0,
+            fetched_at: 1000,
+        });
+        let loading = PanelState::Loading;
+        let unavailable = PanelState::Unavailable;
+
+        // Ready, not paused
+        let s = status_line(&ready, false, 1030);
+        assert_eq!(s.text, "Ao vivo");
+        assert_eq!(s.class, "status");
+        assert_eq!(s.since, Some(30));
+
+        // Stale, not paused
+        let s = status_line(&stale, false, 1030);
+        assert_eq!(s.text, "Sem conexão");
+        assert_eq!(s.class, "status is-stale");
+        assert_eq!(s.since, Some(30));
+
+        // Loading, not paused
+        let s = status_line(&loading, false, 1030);
+        assert_eq!(s.text, "Conectando…");
+        assert_eq!(s.class, "status");
+        assert_eq!(s.since, None);
+
+        // Unavailable, not paused
+        let s = status_line(&unavailable, false, 1030);
+        assert_eq!(s.text, "Sem conexão");
+        assert_eq!(s.class, "status is-stale");
+        assert_eq!(s.since, None);
+    }
+
+    #[test]
+    fn test_status_line_pause_wins() {
+        // fetched_at = 1000, now = 1030 => elapsed = 30
+        let ready = PanelState::Ready(HealthView {
+            cpu_percent: 10.0,
+            memory_percent: 20.0,
+            fetched_at: 1000,
+        });
+        let loading = PanelState::Loading;
+
+        // Ready, paused
+        let s = status_line(&ready, true, 1030);
+        assert_eq!(s.text, "Pausado");
+        assert_eq!(s.class, "status is-paused");
+        assert_eq!(s.since, Some(30));
+
+        // Loading, paused
+        let s = status_line(&loading, true, 1030);
+        assert_eq!(s.text, "Pausado");
+        assert_eq!(s.class, "status is-paused");
+        assert_eq!(s.since, None);
     }
 }
