@@ -12,7 +12,13 @@ pub mod panel;
 pub mod theme;
 
 #[cfg(feature = "ssr")]
+pub mod healthcheck;
+
+#[cfg(feature = "ssr")]
 pub mod proc_reader;
+
+#[cfg(feature = "ssr")]
+pub mod security;
 
 #[cfg(feature = "hydrate")]
 pub mod poll;
