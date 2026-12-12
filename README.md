@@ -131,7 +131,7 @@ Example of a 200 response:
 ## Security
 
 - Every response sends `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `X-Frame-Options`, `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy`, and no `Server` header.
-- Each page sends a Content Security Policy with a nonce for that response, as `Content-Security-Policy-Report-Only` for now. The page has no inline styles, so the policy can forbid them.
+- Each page sends a `Content-Security-Policy` with a nonce for that response, so the browser runs only the page's own scripts. The page has no inline styles, so the policy forbids them.
 - A request body can have at most 1 KB, a request can take at most 10 seconds, and past 64 requests at the same time the server answers 503 right away.
 - The container image is [distroless](https://github.com/GoogleContainerTools/distroless) `cc-debian13`, runs as `nonroot`, and checks itself with `server-pulse --healthcheck`, with no shell or curl inside.
 
