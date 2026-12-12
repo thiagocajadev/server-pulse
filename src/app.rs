@@ -42,11 +42,8 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
     if let (Some(nonce), Some(response)) = (&nonce, use_context::<leptos_axum::ResponseOptions>()) {
         let policy = crate::security::content_security_policy(&nonce.to_string());
         if let Ok(policy) = axum::http::HeaderValue::from_str(&policy) {
-            // Report-Only first: the browser reports what it would block, and blocks nothing.
-            response.insert_header(
-                axum::http::header::CONTENT_SECURITY_POLICY_REPORT_ONLY,
-                policy,
-            );
+            // The browser blocks what the policy does not allow; a Report-Only run found nothing to block.
+            response.insert_header(axum::http::header::CONTENT_SECURITY_POLICY, policy);
         }
     }
 

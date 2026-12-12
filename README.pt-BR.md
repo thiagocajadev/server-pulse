@@ -131,7 +131,7 @@ Exemplo de uma resposta 200:
 ## Segurança
 
 - Toda resposta leva `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `X-Frame-Options`, `Cross-Origin-Opener-Policy` e `Cross-Origin-Resource-Policy`, e nenhum cabeçalho `Server`.
-- Cada página leva uma Content Security Policy com um nonce daquela resposta, por enquanto como `Content-Security-Policy-Report-Only`. A página não tem estilo inline, então a política pode proibi-lo.
+- Cada página leva um `Content-Security-Policy` com um nonce daquela resposta, então o navegador só roda os scripts da própria página. A página não tem estilo inline, então a política o proíbe.
 - O corpo de uma requisição tem no máximo 1 KB, uma requisição dura no máximo 10 segundos, e acima de 64 requisições ao mesmo tempo o servidor responde 503 na hora.
 - A imagem do contêiner é [distroless](https://github.com/GoogleContainerTools/distroless) `cc-debian13`, roda como `nonroot` e se confere com `server-pulse --healthcheck`, sem shell nem curl dentro.
 
