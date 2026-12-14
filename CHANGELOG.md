@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-14
+
 ### Changed
 
 - New page: a summary sentence and six cards (CPU with a 5-minute chart, memory, each core, load average, disk with days up, and the last hour as a heat map), in Space Grotesk and Manrope, with System, Light, Dark and High contrast themes kept in the browser.
