@@ -1,0 +1,14 @@
+# spec-driven-guide line-ending rules for the editor. `init` and `update` write
+# this file where a project has none and declares no ending of its own.
+# `.gitattributes` decides what git stores and checks out; this file makes the
+# editor save the same way, so a file never changes endings between save and
+# commit.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+
+[*.{bat,cmd}]
+end_of_line = crlf

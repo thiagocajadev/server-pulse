@@ -1,0 +1,25 @@
+# spec-driven-guide line-ending rules. `init` and `update` write them into a
+# managed block of the project's `.gitattributes`, so copy this file by hand
+# only where the CLI does not run. Either way, commit `git add --renormalize .`
+# once, alone, so the files already in git follow the rules.
+#
+# why: agents, hooks, linters and byte budgets all compare bytes. Without a
+# declaration, a Windows checkout with core.autocrlf turns every text file into
+# CRLF, and every tool that reads a file disagrees with the one that wrote it.
+# This makes the repository the authority instead of each machine's git config.
+* text=auto eol=lf
+
+# cmd.exe reads batch files with CRLF; with LF, labels and `goto` can break.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binaries are stored and checked out byte for byte.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.woff binary
+*.woff2 binary

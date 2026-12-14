@@ -1,9 +1,6 @@
 # Rust
 target/
 
-# Copy that the guide writes beside our own AGENTS.md
-AGENTS.sdg.md
-
 # >>> spec-driven-guide, managed block
 # Rewritten whole on every init. Lines outside the markers are yours.
 
@@ -11,9 +8,6 @@ AGENTS.sdg.md
 .env
 .env.*
 !.env.example
-
-# SDG kit: written by the CLI, pinned by the manifest
-.ai/kit/
 
 # AI artifacts: session state, not project logic
 .ai/backlog/session.md
